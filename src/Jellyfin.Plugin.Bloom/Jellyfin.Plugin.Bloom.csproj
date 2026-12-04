@@ -32,7 +32,6 @@
     <EmbeddedResource Include="Resources\bloom-mark.png" />
     <!-- The page an invite link opens. -->
     <EmbeddedResource Include="Resources\join.html" />
-    <EmbeddedResource Include="Resources\bloom-icon.svg" />
   </ItemGroup>
 
   <ItemGroup>

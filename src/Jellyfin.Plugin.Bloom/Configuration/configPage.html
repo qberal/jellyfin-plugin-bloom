@@ -51,18 +51,15 @@
                 #BloomPage .bloom-stat-friends { opacity: .7; font-size: .85em; margin-top: .35em; }
                 #BloomPage .bloom-invite { display: flex; flex-wrap: wrap; gap: 1.2em 1.8em; align-items: flex-start; }
                 #BloomPage .bloom-invite-main { flex: 1 1 300px; min-width: 0; }
-                #BloomPage .bloom-invite-main p { margin: 0 0 .5em; }
-                #BloomPage input.bloom-link { width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9em; background: rgba(0,0,0,.25); color: inherit; border: 1px solid rgba(0,164,220,.55); border-radius: 6px; padding: .7em .75em; }
-                #BloomPage .bloom-invite-main .bloom-row { margin: .7em 0; }
+                #BloomPage .bloom-invite-main .inputContainer { margin-bottom: .5em; }
+                #BloomPage .bloom-invite-main .bloom-row { margin: .5em 0; }
                 #BloomPage .bloom-qr { flex: 0 0 auto; margin: 0; }
-                #BloomPage .bloom-qr svg { display: block; width: 172px; height: 172px; border-radius: 10px; }
+                #BloomPage .bloom-qr svg { display: block; width: 172px; height: 172px; border-radius: .2em; }
                 #BloomPage .bloom-qr figcaption { margin-top: .45em; max-width: 172px; text-align: center; }
-                #BloomPage details.bloom-legacy { margin-top: 1.1em; padding-top: .9em; border-top: 1px solid rgba(128,128,128,.2); }
-                #BloomPage details.bloom-legacy summary { cursor: pointer; opacity: .8; }
-                #BloomPage details.bloom-legacy summary:hover { opacity: 1; }
+                #BloomPage details.bloom-legacy { margin-top: 1.1em; }
+                #BloomPage details.bloom-legacy summary { cursor: pointer; }
                 #BloomPage details.bloom-legacy[open] summary { margin-bottom: .6em; }
-                #BloomPage .bloom-chips { display: flex; flex-wrap: wrap; gap: .4em; margin: .3em 0 .9em; }
-                #BloomPage .bloom-chip { padding: .2em .75em; border-radius: 999px; background: rgba(0,164,220,.14); border: 1px solid rgba(0,164,220,.35); font-size: .92em; }
+                #BloomPage .bloom-shares { margin: .3em 0 .9em; }
             </style>
 
             <div class="verticalSection">
@@ -106,8 +103,10 @@
                     <div id="bloomInviteResult" class="bloom-hidden">
                         <div class="bloom-invite">
                             <div class="bloom-invite-main">
-                                <p data-i18n="inviteLink"></p>
-                                <input type="text" class="bloom-link" id="bloomInviteLink" readonly />
+                                <div class="inputContainer">
+                                    <label class="inputLabel inputLabelUnfocused" for="bloomInviteLink" data-i18n="inviteLink"></label>
+                                    <input id="bloomInviteLink" type="text" is="emby-input" readonly />
+                                </div>
                                 <div class="bloom-row">
                                     <button is="emby-button" type="button" id="bloomCopyInvite" class="raised button-submit emby-button bloom-small"><span data-i18n="copyLink"></span></button>
                                     <button is="emby-button" type="button" id="bloomShareInvite" class="raised emby-button bloom-small bloom-hidden"><span data-i18n="share"></span></button>
@@ -144,7 +143,7 @@
                         <p><span data-i18n="inviteFrom"></span> <strong id="bloomJoinName"></strong> (<span id="bloomJoinUrl"></span>)</p>
                         <div id="bloomJoinShares" class="bloom-hidden">
                             <p id="bloomJoinSharesTitle"></p>
-                            <div class="bloom-chips" id="bloomJoinSharesList"></div>
+                            <div class="bloom-shares" id="bloomJoinSharesList"></div>
                         </div>
                         <p><span data-i18n="announcedFingerprint"></span> <span class="bloom-fp" id="bloomJoinFp"></span></p>
                         <p class="bloom-muted" data-i18n="compareFingerprint"></p>
@@ -379,7 +378,7 @@
                     inviteHelp: 'Choose what you share with them, create the invite and send them the link through a channel you trust (Signal, WhatsApp…). It is valid for 7 days and works once.',
                     inviteFor: 'For whom? (optional, to keep track)',
                     createInvite: 'Create an invite',
-                    inviteLink: 'Link to send to your friend:',
+                    inviteLink: 'Link to send to your friend',
                     copyLink: 'Copy the link',
                     share: 'Share…',
                     shareText: '{0} invites you to share your Jellyfin libraries with Bloom.',
@@ -551,7 +550,7 @@
                     inviteHelp: 'Choisissez ce que vous partagez avec lui, créez l\'invitation et envoyez-lui le lien par un canal de confiance (Signal, WhatsApp…). Il est valable 7 jours et ne sert qu\'une fois.',
                     inviteFor: 'Pour qui ? (facultatif, pour vous y retrouver)',
                     createInvite: 'Créer une invitation',
-                    inviteLink: 'Lien à envoyer à votre ami :',
+                    inviteLink: 'Lien à envoyer à votre ami',
                     copyLink: 'Copier le lien',
                     share: 'Partager…',
                     shareText: '{0} vous invite à partager vos bibliothèques Jellyfin avec Bloom.',
@@ -1272,7 +1271,7 @@
                     if (libs) {
                         $('#bloomJoinSharesTitle').textContent = t(libs.length ? 'theyShare' : 'theyShareNothing', info.Name);
                         $('#bloomJoinSharesList').innerHTML = libs.map(function (lib) {
-                            return '<span class="bloom-chip" title="' + esc(typeLabel(lib.CollectionType)) + '">' + esc(lib.Name) + '</span>';
+                            return '<div><strong>' + esc(lib.Name) + '</strong> <span class="bloom-muted">' + esc(typeLabel(lib.CollectionType)) + '</span></div>';
                         }).join('');
                     }
                     $('#bloomJoinPreview').classList.remove('bloom-hidden');

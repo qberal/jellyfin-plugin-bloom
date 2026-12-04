@@ -12,9 +12,12 @@ using System.Text.Unicode;
 using Jellyfin.Plugin.Bloom.Crypto;
 using Jellyfin.Plugin.Bloom.Models;
 using Jellyfin.Plugin.Bloom.Services;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 
 namespace Jellyfin.Plugin.Bloom.Api;
 
@@ -22,33 +25,39 @@ namespace Jellyfin.Plugin.Bloom.Api;
 /// The page an invite link opens. Public: the token in the link is the secret. It tells the invited friend who
 /// invites them and what they share, asks for the address of their Jellyfin, checks from their browser that Bloom
 /// is there and knows links, then opens Bloom's settings page on their server with the invite filled in.
+/// It looks like Jellyfin's own login page, with Jellyfin's font and logo when its web client is served.
 /// </summary>
 [ApiController]
 [AllowAnonymous]
 [Route("Bloom/Join")]
 public partial class JoinController : ControllerBase
 {
-    private const string MoviesIcon = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><path d=\"M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4\"/></svg>";
-    private const string ShowsIcon = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"7\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"m17 2-5 5-5-5\"/></svg>";
-    private const string MixedIcon = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 2 10 5-10 5L2 7z\"/><path d=\"m2 12 10 5 10-5M2 17l10 5 10-5\"/></svg>";
+    // The icons Jellyfin's web client gives libraries (Material icons movie, tv and folder).
+    private const string MoviesIcon = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z\"/></svg>";
+    private const string ShowsIcon = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z\"/></svg>";
+    private const string MixedIcon = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z\"/></svg>";
+
+    // The parts of Unicode each file of Jellyfin's Noto Sans covers, as its web client declares them.
+    private const string LatinRange = "U+0-FF,U+131,U+152-153,U+2BB-2BC,U+2C6,U+2DA,U+2DC,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
+    private const string LatinExtRange = "U+100-24F,U+259,U+1E00-1EFF,U+2020,U+20A0-20AB,U+20AD-20CF,U+2113,U+2C60-2C7F,U+A720-A7FF";
 
     // Escapes what HTML needs (<, >, &, quotes), and keeps accents as they are.
     private static readonly HtmlEncoder Html = HtmlEncoder.Create(UnicodeRanges.All);
 
     private static readonly Lazy<string> Template = new(() => ReadResource("join.html"));
 
-    // The page's one script and one style, allowed by their hash; computed from the template they are served from.
-    private static readonly Lazy<string> Csp = new(() =>
-        "default-src 'none'; "
-        + $"script-src '{CspHash(ScriptRegex().Match(Template.Value).Groups[1].Value)}'; "
-        + $"style-src '{CspHash(StyleRegex().Match(Template.Value).Groups[1].Value)}'; "
-        + "connect-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-    private static readonly Lazy<string> Icon = new(() => ReadResource("bloom-icon.svg").Trim()
-        .Replace("<svg ", "<svg aria-hidden=\"true\" focusable=\"false\" ", StringComparison.Ordinal));
+    // The page's script and main style, allowed by their hash; computed from the template they are served from.
+    private static readonly Lazy<string> ScriptHash = new(() => CspHash(ScriptRegex().Match(Template.Value).Groups[1].Value));
+    private static readonly Lazy<string> StyleHash = new(() => CspHash(StyleRegex().Match(Template.Value).Groups[1].Value));
+
+    // Jellyfin's web client files this page uses, found once: their names change with each Jellyfin version.
+    private static WebAssets? _webAssets;
 
     private readonly PairingService _pairing;
     private readonly CatalogService _catalog;
     private readonly FederationStore _store;
+    private readonly IApplicationPaths _paths;
+    private readonly IConfiguration _configuration;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="JoinController"/> class.
@@ -56,11 +65,15 @@ public partial class JoinController : ControllerBase
     /// <param name="pairing">Pairing.</param>
     /// <param name="catalog">Catalogs.</param>
     /// <param name="store">Store.</param>
-    public JoinController(PairingService pairing, CatalogService catalog, FederationStore store)
+    /// <param name="paths">Jellyfin's paths (for its web client's files).</param>
+    /// <param name="configuration">Jellyfin's startup configuration (whether it serves its web client).</param>
+    public JoinController(PairingService pairing, CatalogService catalog, FederationStore store, IApplicationPaths paths, IConfiguration configuration)
     {
         _pairing = pairing;
         _catalog = catalog;
         _store = store;
+        _paths = paths;
+        _configuration = configuration;
     }
 
     /// <summary>
@@ -82,15 +95,26 @@ public partial class JoinController : ControllerBase
         Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers["X-Frame-Options"] = "DENY";
-        Response.Headers.ContentSecurityPolicy = Csp.Value;
 
         var name = _store.GetDisplayName();
         var french = language?.StartsWith("fr", StringComparison.OrdinalIgnoreCase) ?? Text.IsFrench;
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["Lang"] = french ? "fr" : "en",
-            ["Icon"] = Icon.Value
+            ["ServerName"] = Html.Encode(name)
         };
+
+        // Jellyfin's font and logo, from its web client on this same server. The font rules change with the file
+        // names, so their style is allowed by its own hash.
+        var web = Request.PathBase.Value + "/web/";
+        var assets = SafePathRegex().IsMatch(web) ? FindWebAssets() : WebAssets.None;
+        values["FontFaces"] = string.Concat(assets.Fonts.Select(f =>
+            $"@font-face{{font-family:\"Noto Sans\";font-style:normal;font-weight:{f.Weight};font-display:swap;"
+            + $"src:local(\"{(f.Weight == 700 ? "Noto Sans Bold" : "Noto Sans")}\"),url(\"{web}{f.File}\") format(\"woff2\");unicode-range:{f.Range}}}"));
+        values["Logo"] = assets.Logo is { } logo ? $"<img src=\"{Html.Encode(web + logo)}\" alt=\"\">" : string.Empty;
+        Response.Headers.ContentSecurityPolicy = "default-src 'none'; "
+            + $"script-src '{ScriptHash.Value}'; style-src '{StyleHash.Value}' '{CspHash(values["FontFaces"])}'; "
+            + "font-src 'self'; img-src 'self'; connect-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
         // Our public URL makes the link handed on to the friend's server: never the Host header of this request.
         var url = PairingService.NormalizeUrl(_store.GetPublicUrl());
@@ -120,6 +144,7 @@ public partial class JoinController : ControllerBase
         values["OldText"] = Encoded("JoinOldText");
         values["Legacy"] = Html.Encode(_pairing.LegacyCode(url, found.Token, expires));
         values["Copy"] = Encoded("JoinCopy");
+        values["RepositoryLabel"] = Encoded("JoinRepositoryLabel");
         values["UnsureText"] = Encoded("JoinUnsureText");
         values["OpenAnyway"] = Encoded("JoinOpenAnyway");
         values["MissingTitle"] = Encoded("JoinMissingTitle");
@@ -179,7 +204,7 @@ public partial class JoinController : ControllerBase
             return $"<p class=\"nothing\">{nothing}</p>";
         }
 
-        var chips = libraries.Select(l =>
+        var items = libraries.Select(l =>
         {
             var icon = l.CollectionType switch
             {
@@ -187,9 +212,50 @@ public partial class JoinController : ControllerBase
                 "tvshows" => ShowsIcon,
                 _ => MixedIcon
             };
-            return $"<li class=\"chip\">{icon}<span>{Html.Encode(l.Name)}</span></li>";
+            return $"<div class=\"listItem\"><span class=\"listItemIcon\">{icon}</span>"
+                + $"<div class=\"listItemBody\"><p class=\"listItemBodyText\">{Html.Encode(l.Name)}</p></div></div>";
         });
-        return "<ul class=\"chips\">" + string.Concat(chips) + "</ul>";
+        return string.Concat(items);
+    }
+
+    private WebAssets FindWebAssets()
+    {
+        if (_webAssets is { } known)
+        {
+            return known;
+        }
+
+        var found = WebAssets.None;
+        try
+        {
+            var dir = _configuration.HostWebClient() ? _paths.WebPath : null;
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                string? Find(string pattern) => Directory.EnumerateFiles(dir, pattern)
+                    .Select(Path.GetFileName)
+                    .FirstOrDefault(n => n is not null && SafeFileRegex().IsMatch(n));
+
+                var fonts = new List<WebFont>();
+                foreach (var (subset, range) in new[] { ("latin", LatinRange), ("latin-ext", LatinExtRange) })
+                {
+                    foreach (var weight in new[] { 400, 700 })
+                    {
+                        if (Find($"noto-sans-{subset}-{weight}-normal.*.woff2") is { } file)
+                        {
+                            fonts.Add(new WebFont(file, weight, range));
+                        }
+                    }
+                }
+
+                found = new WebAssets(Find("icon-transparent.*.png"), fonts);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Without them the page keeps the visitor's own sans-serif font and shows no logo.
+        }
+
+        return _webAssets = found;
     }
 
     // Keeps one of the <!--valid--> and <!--gone--> parts of the template.
@@ -229,4 +295,18 @@ public partial class JoinController : ControllerBase
 
     [GeneratedRegex(@"<style>(.*?)</style>", RegexOptions.Singleline)]
     private static partial Regex StyleRegex();
+
+    // What may go in a URL of this page's style or markup without escaping.
+    [GeneratedRegex(@"^[A-Za-z0-9/._~-]*$")]
+    private static partial Regex SafePathRegex();
+
+    [GeneratedRegex(@"^[A-Za-z0-9._-]+$")]
+    private static partial Regex SafeFileRegex();
+
+    private sealed record WebFont(string File, int Weight, string Range);
+
+    private sealed record WebAssets(string? Logo, IReadOnlyList<WebFont> Fonts)
+    {
+        public static readonly WebAssets None = new(null, []);
+    }
 }

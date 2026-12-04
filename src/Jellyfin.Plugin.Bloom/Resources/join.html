@@ -5,144 +5,151 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>{{PageTitle}}</title>
 <style>
-  :root {
-    --bg: #f4f6fb; --card: #ffffff; --text: #101820; --muted: #5a6573; --line: rgba(16, 24, 32, .1);
-    --field: #f0f3f8; --chip: rgba(0, 164, 220, .08); --chip-line: rgba(0, 164, 220, .28); --err: #b42318;
-    --purple: #aa5cc3; --blue: #00a4dc; --glow-a: rgba(170, 92, 195, .18); --glow-b: rgba(0, 164, 220, .16);
-    --shadow: 0 24px 60px -20px rgba(16, 24, 32, .25);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0a1017; --card: #111a24; --text: #e9eef4; --muted: #94a2b2; --line: rgba(255, 255, 255, .08);
-      --field: #0b131b; --chip: rgba(0, 164, 220, .1); --chip-line: rgba(0, 164, 220, .3); --err: #fb7a6e;
-      --glow-a: rgba(170, 92, 195, .3); --glow-b: rgba(0, 164, 220, .22); --shadow: 0 30px 80px -30px rgba(0, 0, 0, .8);
-    }
-  }
+  /* Jellyfin's web client, dark theme: same font, sizes, colors, fields and buttons as its login page. */
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
-    padding: 32px 16px; color: var(--text); background-color: var(--bg);
-    background-image: radial-gradient(48rem 32rem at 8% -12%, var(--glow-a), transparent 62%),
-                      radial-gradient(44rem 30rem at 105% 4%, var(--glow-b), transparent 60%);
-    background-attachment: fixed;
-    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  html {
+    font-size: 93%; line-height: 1.35; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+    font-family: "Noto Sans", "Noto Sans HK", "Noto Sans JP", "Noto Sans KR", "Noto Sans SC", "Noto Sans TC", sans-serif;
+    background-color: #101010; color: rgba(255, 255, 255, .7);
   }
-  main {
-    width: 100%; max-width: 31rem; background: var(--card); border: 1px solid var(--line); border-radius: 22px;
-    padding: 32px 28px 26px; box-shadow: var(--shadow);
-  }
-  @media (max-width: 420px) { main { padding: 26px 20px 22px; border-radius: 18px; } }
-  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
-  .brand svg { width: 52px; height: 52px; flex: none; border-radius: 13px; }
-  .brand span { font-weight: 650; letter-spacing: .01em; color: var(--muted); }
-  h1 { font-size: clamp(1.45rem, 5vw, 1.75rem); line-height: 1.2; margin: 0 0 10px; letter-spacing: -.015em; overflow-wrap: anywhere; }
-  .lead { color: var(--muted); margin: 0 0 24px; }
-  h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); margin: 0 0 10px; font-weight: 650; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0 0 26px; padding: 0; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px 7px 10px; border-radius: 999px;
-    background: var(--chip); border: 1px solid var(--chip-line); font-weight: 550; overflow-wrap: anywhere;
-  }
-  .chip svg { width: 18px; height: 18px; flex: none; color: var(--blue); }
-  .nothing { color: var(--muted); margin: 0 0 26px; }
-  label { display: block; font-weight: 600; margin-bottom: 8px; }
-  input {
-    width: 100%; font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line);
-    border-radius: 12px; padding: 12px 14px; transition: border-color .15s, box-shadow .15s;
-  }
-  input::placeholder { color: var(--muted); opacity: .75; }
-  input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0, 164, 220, .25); }
-  .primary {
-    display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin-top: 12px;
-    padding: 13px 18px; border: 0; border-radius: 12px; font: inherit; font-weight: 650; color: #fff; cursor: pointer;
-    background: linear-gradient(120deg, var(--purple), var(--blue)); box-shadow: 0 10px 24px -12px rgba(0, 164, 220, .8);
-    transition: transform .12s, filter .15s;
-  }
-  .primary:hover { filter: brightness(1.07); }
-  .primary:active { transform: translateY(1px); }
-  .primary:focus-visible, .secondary:focus-visible, a:focus-visible { outline: 3px solid rgba(0, 164, 220, .45); outline-offset: 2px; }
-  .primary[disabled] { cursor: progress; filter: saturate(.7); }
-  .hint { color: var(--muted); font-size: .9rem; margin: 10px 0 0; }
-  .status { margin: 14px 0 0; min-height: 1.55em; display: flex; align-items: center; gap: 10px; }
-  .status.error { color: var(--err); }
-  .spinner { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 2px solid var(--chip-line); border-top-color: var(--blue); animation: spin .8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } .primary { transition: none; } }
-  .panel { margin-top: 18px; padding: 16px 16px 14px; border-radius: 14px; background: var(--field); border: 1px solid var(--line); }
-  .panel h3 { margin: 0 0 6px; font-size: 1rem; }
-  .panel p, .panel li { color: var(--muted); }
-  .panel p { margin: 0; }
-  .panel ol { margin: 0; padding-left: 1.3em; }
-  .panel li + li { margin-top: 8px; }
-  .copy { display: flex; gap: 8px; align-items: stretch; margin-top: 8px; }
-  .copy code {
-    flex: 1; min-width: 0; max-height: 6.4em; overflow: auto; padding: 8px 10px; border-radius: 9px;
-    background: var(--card); border: 1px solid var(--line); color: var(--text);
-    font: .78rem/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere;
-  }
-  .secondary {
-    flex: none; align-self: flex-start; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line);
-    background: var(--card); color: var(--text); font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer;
-  }
-  .secondary:hover { border-color: var(--chip-line); }
-  .anyway { margin-top: 12px; }
+  @media (max-width: 50em) { html { font-size: 90%; } }
+  body { margin: 0; min-height: 100vh; background-color: #101010; }
   [hidden] { display: none !important; }
-  footer { margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: .86rem; }
-  footer p { margin: 0; }
-  footer p + p { margin-top: 6px; }
-  footer a { color: inherit; }
-  .gone .brand { margin-bottom: 18px; }
+
+  .appbar { display: flex; align-items: center; height: 48px; padding: 0 3.3%; }
+  .server {
+    display: inline-flex; align-items: center; min-width: 0; padding: 8px 11px; border-radius: 4px;
+    color: #fff; font-weight: 700; line-height: 1.75;
+  }
+  .server img { width: 1.85em; height: 1.85em; margin: 0 8px 0 -4px; flex: none; }
+  .server span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .page { padding: 4.5em 3.3% 5em; }
+  .content { max-width: 54em; margin: 0 auto; }
+  h1 { font-size: 1.8em; font-weight: 400; margin: .67em 0; text-align: center; overflow-wrap: anywhere; }
+  h2 { font-size: 1.17em; font-weight: 400; margin: 1.8em 0 .5em; overflow-wrap: anywhere; }
+  p { margin: 0 0 1em; }
+  .fieldDescription { padding-left: .15em; margin: .25em 0 0; }
+  .lead { margin-bottom: 1.8em; }
+
+  .paperList { margin: .5em auto 1.8em; background-color: #202020; border-radius: .2em; }
+  .listItem { display: flex; align-items: center; padding: 0 .75em; }
+  .listItem + .listItem { border-top: .1em solid rgba(255, 255, 255, .12); }
+  .listItemIcon {
+    flex: none; width: 1em; height: 1em; box-sizing: content-box; padding: .5em; font-size: 143%;
+    background-color: #00a4dc; color: #fff; border-radius: 100em;
+  }
+  .listItemIcon svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+  .listItemBody { flex: 1; min-width: 0; padding: .85em .75em; }
+  .listItemBodyText { margin: 0; padding: .1em 0; overflow-wrap: anywhere; }
+  .nothing { padding: .85em .75em; margin: 0; }
+
+  .inputContainer { margin-bottom: 1.8em; }
+  .inputLabel { display: inline-block; margin-bottom: .25em; }
+  .inputContainer:focus-within .inputLabel { color: #00a4dc; }
+  .emby-input {
+    display: block; width: 100%; margin: 0; padding: .4em .25em; font-family: inherit; font-size: 110%; font-weight: inherit;
+    color: inherit; background: rgba(255, 255, 255, .09); border: .16em solid rgba(255, 255, 255, .09); border-radius: .2em;
+    outline: none;
+  }
+  .emby-input:focus { border-color: #00a4dc; }
+  .emby-input::placeholder { color: rgba(255, 255, 255, .5); }
+  textarea.emby-input { resize: none; word-break: break-all; }
+
+  .emby-button {
+    display: inline-flex; align-items: center; justify-content: center; margin: .3em 0; padding: .9em 1em; border: 0;
+    border-radius: .2em; font-family: inherit; font-size: inherit; font-weight: 600; line-height: 1.35; cursor: pointer;
+    transition: .2s; -webkit-tap-highlight-color: transparent; outline: none;
+  }
+  .emby-button.block { display: flex; width: 100%; margin: .25em 0; }
+  .raised { background: #424242; color: rgba(255, 255, 255, .7); }
+  .raised:hover { background: #616161; }
+  .raised:focus-visible { background: #00a4dc; }
+  .button-submit { background: #00a4dc; color: rgba(0, 0, 0, .87); }
+  .button-submit:hover { background: #00729a; }
+  .button-submit:focus-visible { background: #00a4dc; }
+  .emby-button[disabled] { cursor: progress; opacity: .6; }
+
+  .status { display: flex; align-items: center; gap: .6em; min-height: 1.35em; margin: 1em 0 0; }
+  .status.error { color: #d15353; }
+  .spinner {
+    flex: none; width: 1.2em; height: 1.2em; border-radius: 50%;
+    border: .2em solid rgba(0, 164, 220, .25); border-top-color: #00a4dc; animation: spin .9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.7s; } .emby-button { transition: none; } }
+
+  .notice { margin: 1.8em 0 0; padding: .5em 1em 1em; background-color: #202020; border-radius: .2em; }
+  .notice h2 { margin-top: .6em; }
+  .notice .inputContainer { margin: .8em 0 0; }
+  .notice ol { margin: 0; padding-left: 1.4em; }
+  .notice li + li { margin-top: .8em; }
+
+  .footer { margin-top: 2.7em; }
+  .footer .fieldDescription + .fieldDescription { margin-top: .3em; }
+  .gone p { text-align: center; }
 </style>
+<style id="fonts">{{FontFaces}}</style>
 </head>
 <body>
+<header class="appbar"><span class="server">{{Logo}}<span>{{ServerName}}</span></span></header>
 <!--valid-->
-<main>
-  <div class="brand">{{Icon}}<span>Bloom</span></div>
+<main class="page">
+<div class="content">
   <h1>{{Title}}</h1>
   <p class="lead">{{Lead}}</p>
 
   <h2>{{SharesTitle}}</h2>
-  {{Libraries}}
+  <div class="paperList">{{Libraries}}</div>
 
   <form id="join" novalidate>
-    <label for="server">{{AddressLabel}}</label>
-    <input id="server" name="server" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="{{AddressPlaceholder}}" required>
-    <button class="primary" id="go" type="submit">{{Continue}}</button>
-    <p class="hint">{{AdminHint}}</p>
+    <div class="inputContainer">
+      <label class="inputLabel" for="server">{{AddressLabel}}</label>
+      <input class="emby-input" id="server" name="server" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="{{AddressPlaceholder}}" required>
+      <div class="fieldDescription">{{AdminHint}}</div>
+    </div>
+    <button class="emby-button raised button-submit block" id="go" type="submit">{{Continue}}</button>
     <p class="status" id="status" role="status" aria-live="polite"></p>
   </form>
 
-  <section class="panel" id="unsure" hidden aria-labelledby="unsure-title">
-    <h3 id="unsure-title"></h3>
+  <section class="notice" id="unsure" hidden aria-labelledby="unsure-title">
+    <h2 id="unsure-title"></h2>
     <p>{{UnsureText}}</p>
-    <button class="secondary anyway" id="anyway" type="button">{{OpenAnyway}}</button>
+    <button class="emby-button raised" id="anyway" type="button">{{OpenAnyway}}</button>
   </section>
 
-  <section class="panel" id="old" hidden aria-labelledby="old-title">
-    <h3 id="old-title"></h3>
+  <section class="notice" id="old" hidden aria-labelledby="old-title">
+    <h2 id="old-title"></h2>
     <p>{{OldText}}</p>
-    <div class="copy"><code id="legacy">{{Legacy}}</code><button class="secondary" type="button" data-copy="legacy">{{Copy}}</button></div>
+    <div class="inputContainer">
+      <textarea class="emby-input" id="legacy" rows="4" readonly aria-labelledby="old-title">{{Legacy}}</textarea>
+      <button class="emby-button raised" type="button" data-copy="legacy">{{Copy}}</button>
+    </div>
   </section>
 
-  <section class="panel" id="missing" hidden aria-labelledby="missing-title">
-    <h3 id="missing-title">{{MissingTitle}}</h3>
+  <section class="notice" id="missing" hidden aria-labelledby="missing-title">
+    <h2 id="missing-title">{{MissingTitle}}</h2>
     <ol>
       <li>{{MissingStep1}}
-        <div class="copy"><code id="repo">https://github.com/qberal/jellyfin-plugin-bloom/releases/latest/download/manifest.json</code><button class="secondary" type="button" data-copy="repo">{{Copy}}</button></div>
+        <div class="inputContainer">
+          <input class="emby-input" id="repo" type="text" readonly aria-label="{{RepositoryLabel}}" value="https://github.com/qberal/jellyfin-plugin-bloom/releases/latest/download/manifest.json">
+          <button class="emby-button raised" type="button" data-copy="repo">{{Copy}}</button>
+        </div>
       </li>
       <li>{{MissingStep2}}</li>
       <li>{{MissingStep3}}</li>
     </ol>
   </section>
 
-  <footer>
-    <p>{{Expires}}</p>
-    <p>{{PasteHint}}</p>
-  </footer>
+  <div class="footer">
+    <p class="fieldDescription">{{Expires}}</p>
+    <p class="fieldDescription">{{PasteHint}}</p>
+  </div>
+</div>
 </main>
 <script id="bloom-data" type="application/json">{{Data}}</script>
 <script>
@@ -155,6 +162,13 @@
   var status = document.getElementById('status');
   var panels = { old: document.getElementById('old'), missing: document.getElementById('missing'), unsure: document.getElementById('unsure') };
   var unchecked = null;
+
+  var logo = document.querySelector('.server img');
+  if (logo) {
+    var noLogo = function () { logo.hidden = true; };
+    logo.addEventListener('error', noLogo);
+    if (logo.complete && !logo.naturalWidth) noLogo();
+  }
   var KEY = 'bloom-server';
 
   try { input.value = localStorage.getItem(KEY) || ''; } catch (e) { /* storage blocked */ }
@@ -287,19 +301,17 @@
 
   Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function (copyButton) {
     copyButton.addEventListener('click', function () {
-      var text = document.getElementById(copyButton.getAttribute('data-copy')).textContent;
+      var field = document.getElementById(copyButton.getAttribute('data-copy'));
+      var label = copyButton.textContent;
       var done = function () {
         copyButton.textContent = t.copied;
-        setTimeout(function () { copyButton.textContent = t.copy; }, 1600);
+        setTimeout(function () { copyButton.textContent = label; }, 1600);
       };
+      field.focus();
+      field.select();
       if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(done, function () {});
+        navigator.clipboard.writeText(field.value).then(done, function () {});
       } else {
-        var range = document.createRange();
-        range.selectNodeContents(document.getElementById(copyButton.getAttribute('data-copy')));
-        var selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
         try { if (document.execCommand('copy')) done(); } catch (err) { /* selected: the visitor can copy it */ }
       }
     });
@@ -308,11 +320,12 @@
 </script>
 <!--/valid-->
 <!--gone-->
-<main class="gone">
-  <div class="brand">{{Icon}}<span>Bloom</span></div>
+<main class="page gone">
+<div class="content">
   <h1>{{GoneTitle}}</h1>
-  <p class="lead">{{GoneText}}</p>
-  <footer><p>{{Footer}}</p></footer>
+  <p>{{GoneText}}</p>
+  <p class="fieldDescription">{{Footer}}</p>
+</div>
 </main>
 <!--/gone-->
 </body>

@@ -122,6 +122,7 @@ public static class Text
         ["JoinGonePageTitle"] = ("Invite no longer valid", "Invitation plus valable"),
         ["JoinGoneTitle"] = ("This invite is no longer valid", "Cette invitation n'est plus valable"),
         ["JoinGoneText"] = ("It has already been used, or it has expired. Ask {0} for a new link.", "Elle a déjà servi, ou elle a expiré. Demandez un nouveau lien à {0}."),
+        ["JoinRepositoryLabel"] = ("Bloom's repository address", "Adresse du dépôt de Bloom"),
         ["JoinFooter"] = ("Bloom shares Jellyfin libraries between friends.", "Bloom partage des bibliothèques Jellyfin entre amis."),
 
         // Jellyfin.

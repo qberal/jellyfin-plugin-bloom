@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7
+
+- Your server's intro can also play before your own movies and episodes, not only on your friends' servers: tick
+  *Play my server's intro before my own movies and episodes* in *Bloom → Libraries*. It is off by default. A
+  friend's movies and episodes keep the friend's intro. (#45)
+
 ## 0.4.6
 
 - In French, the *Vu par* menu of a friend is no longer cut ("Tous les utilisateurs de ce s…"), and the *Dernière

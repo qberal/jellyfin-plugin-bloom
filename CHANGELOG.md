@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.8
+
+- A show that you and a friend have, or that several friends have, shows once. It used to show once per server,
+  and twice for a friend who files one show in two folders. Jellyfin only merges a show across folders when
+  *Automatically merge series that are spread across multiple folders* is ticked, and its web client leaves that
+  option unticked. Bloom now ticks it in the show libraries it adds a friend's folder to, then scans them. (#48)
+- When a friend's Jellyfin could not identify a movie or show, Bloom tidies the name it got from the files, so
+  that yours can look it up: "Chernobyl COMPLETE Season 1" becomes *Chernobyl*, and "Interstellar (2014) (2014)
+  [1080p]" becomes *Interstellar* (2014).
+- An episode named after its file ("The.Gentlemen.S02E01.WEBDL") keeps the title in that name, if there is one.
+  Otherwise it gets its title from TMDB or TheTVDB. For episodes already imported, run *Refresh metadata →
+  Replace all metadata* on the show.
+- The friend badge on episode images is no longer cut off in the web client's episode list, which crops wide
+  images. The images are drawn again at the next sync.
+- A show that several friends have names them all on its badge ("Alice · Carol"), like movies and episodes.
+
 ## 0.4.7
 
 - Your server's intro can also play before your own movies and episodes, not only on your friends' servers: tick

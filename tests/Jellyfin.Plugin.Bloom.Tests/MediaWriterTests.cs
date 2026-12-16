@@ -80,6 +80,51 @@ public sealed class MediaWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatTheFriendCouldNotIdentifyGetsATitle()
+    {
+        var state = new PeerSyncState();
+        var gentlemen = new CatalogItem { Id = "s1", Type = "Series", Name = "The Gentlemen (Season 2)", Year = 2026, PremiereDate = "2026-01-15", SortName = "Gentlemen (Season 2)" };
+        var wire = new CatalogItem { Id = "s2", Type = "Series", Name = "The Wire", Year = 2002, ProviderIds = new() { ["Tvdb"] = "79126" } };
+        CatalogItem Episode(string id, string series, int season, int number, string name)
+            => new() { Id = id, Type = "Episode", Name = name, SeriesId = series, ParentIndexNumber = season, IndexNumber = number, StreamToken = "t" + id };
+        var items = new List<CatalogItem>
+        {
+            gentlemen,
+            Episode("e1", "s1", 2, 1, "The.Gentlemen.S02E01.WEBDL"),
+            Episode("e2", "s1", 2, 2, "The.Gentlemen.S02E02.Tiger.Team.2160p.WEB-DL"),
+            wire,
+            Episode("e3", "s2", 1, 1, "The.Wire.S01E01.The.Target.REMASTERED"),
+            Episode("e4", "s2", 1, 2, "A.A.R.M."),
+        };
+
+        await Writer(state).WriteAsync("tvshows", items, Url, "Dimitri", null, CancellationToken.None);
+
+        // The series, without the season's year our Jellyfin would look it up with.
+        var folder = Path.Combine(LibDir, "The Gentlemen [jf-s1]");
+        var show = XDocument.Load(Path.Combine(folder, "tvshow.nfo")).Root!;
+        Assert.Equal("The Gentlemen", show.Element("title")!.Value);
+        Assert.Null(show.Element("year"));
+        Assert.Null(show.Element("premiered"));
+        Assert.Null(show.Element("sorttitle"));
+
+        // An episode with no title in its file name gets none: our Jellyfin finds it.
+        string? Title(string dir, string file) => XDocument.Load(Path.Combine(LibDir, dir, file)).Root!.Element("title")?.Value;
+        Assert.Null(Title("The Gentlemen [jf-s1]/Season 02", "The Gentlemen S02E01 - Dimitri.nfo"));
+        Assert.Equal("Tiger Team", Title("The Gentlemen [jf-s1]/Season 02", "The Gentlemen S02E02 - Dimitri.nfo"));
+        Assert.Equal("The Target", Title("The Wire (2002) [tvdbid-79126]/Season 01", "The Wire S01E01 - Dimitri.nfo"));
+        Assert.Equal("A.A.R.M.", Title("The Wire (2002) [tvdbid-79126]/Season 01", "The Wire S01E02 - Dimitri.nfo"));
+
+        // A movie keeps its year; an identified one keeps its name.
+        state = new PeerSyncState();
+        var interstellar = Movie("m1", "Interstellar (2014) (2014) [1080p]", 2014);
+        var identified = Movie("m2", "Spider-Man: Across the Spider-Verse [Part One]", 2023, "569094");
+        await Writer(state).WriteAsync("movies", [interstellar, identified], Url, "Dimitri", null, CancellationToken.None);
+        Assert.True(File.Exists(Path.Combine(LibDir, "Interstellar (2014) [jf-m1]", "Interstellar (2014) - Dimitri.strm")));
+        Assert.Equal("Interstellar", XDocument.Load(Path.Combine(LibDir, "Interstellar (2014) [jf-m1]", "Interstellar (2014) - Dimitri.nfo")).Root!.Element("title")!.Value);
+        Assert.True(Directory.Exists(Path.Combine(LibDir, "Spider-Man Across the Spider-Verse [Part One] (2023) [tmdbid-569094]")));
+    }
+
+    [Fact]
     public async Task SecondSyncIsIncrementalAndRemovesWhatDisappeared()
     {
         var state = new PeerSyncState();
@@ -313,7 +358,11 @@ public sealed class MediaWriterTests : IDisposable
 
         var state = new PeerSyncState();
         var movie = Movie("aaaaaaaaaaaa", "Conclave", 2024, "974576");
-        var series = new CatalogItem { Id = "s1", Type = "Series", Name = "Kaamelott", Year = 2005, ProviderIds = new() { ["Tvdb"] = "79175" } };
+        var series = new CatalogItem
+        {
+            Id = "s1", Type = "Series", Name = "Kaamelott", Year = 2005, ProviderIds = new() { ["Tvdb"] = "79175" },
+            Images = [new CatalogImage { Type = "Primary", Tag = "1", Ext = ".jpg" }]
+        };
         var episode = new CatalogItem
         {
             Id = "e1", Type = "Episode", Name = "Ep 1", SeriesId = "s1", ParentIndexNumber = 1, IndexNumber = 1, StreamToken = "te1",
@@ -321,16 +370,19 @@ public sealed class MediaWriterTests : IDisposable
         };
         await NewWriter(state, "films").WriteAsync("movies", [movie], Url, "Alice", null, CancellationToken.None);
         await NewWriter(state, "series").WriteAsync("tvshows", [series, episode], Url, "Alice", null, CancellationToken.None);
-        Assert.Equal(["Conclave (2024) [tmdbid-974576]/Conclave (2024) - Alice", "Kaamelott (2005) [tvdbid-79175]/Season 01/Kaamelott S01E01 - Alice"], videos);
+        Assert.Equal(
+            ["Conclave (2024) [tmdbid-974576]/Conclave (2024) - Alice", "Kaamelott (2005) [tvdbid-79175]", "Kaamelott (2005) [tvdbid-79175]/Season 01/Kaamelott S01E01 - Alice"],
+            videos);
         Assert.Contains(state.Files, f => f.Key.EndsWith("/poster.jpg", StringComparison.Ordinal) && f.Value.EndsWith(":Alice", StringComparison.Ordinal));
 
-        // Once Carol has it too, the poster and the episode image are fetched again and drawn with both names; nothing else.
+        // Once Carol has them too, the posters (the series' too) and the episode image are fetched again and drawn with
+        // both names; nothing else.
         shared = "Alice · Carol";
         downloads.Clear();
         await NewWriter(state, "films").WriteAsync("movies", [movie], Url, "Alice", null, CancellationToken.None);
         await NewWriter(state, "series").WriteAsync("tvshows", [series, episode], Url, "Alice", null, CancellationToken.None);
-        Assert.Equal(["Alice · Carol", "Alice · Carol"], downloads.Select(d => d.Badge?.Label));
-        Assert.Equal([0x007AFFu, 0x007AFFu], downloads.Select(d => d.Badge!.Color));
+        Assert.Equal(["Alice · Carol", "Alice · Carol", "Alice · Carol"], downloads.Select(d => d.Badge?.Label));
+        Assert.Equal([0x007AFFu, 0x007AFFu, 0x007AFFu], downloads.Select(d => d.Badge!.Color));
         Assert.Contains(state.Files, f => f.Key.EndsWith("/poster.jpg", StringComparison.Ordinal) && f.Value.EndsWith(":Alice · Carol", StringComparison.Ordinal));
     }
 

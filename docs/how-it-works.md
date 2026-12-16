@@ -37,7 +37,14 @@ English · [Français](how-it-works.fr.md) · [Back to the README](../README.md)
    player reads straight from the friend, or your server relays and transcodes.
 
 After each library scan, Bloom groups the copies of the same movie or episode (matched by TMDB, IMDb or TVDB
-id, then compared by file size) using Jellyfin's own versions feature.
+id, then compared by file size) using Jellyfin's own versions feature. A show spread across several folders (yours
+and a friend's, or two friends') is merged by Jellyfin itself: Bloom ticks *Automatically merge series that are
+spread across multiple folders* in the show libraries it adds a folder to, and a scan follows.
+
+What a friend's Jellyfin could not identify (no TMDB, IMDb or TVDB id) arrives with the names of its files. Bloom
+takes out what is not part of the title (quality, source, codec, language, release group, "COMPLETE Season 1",
+a year written twice) and keeps the year, and an episode titled after its file ("Show.S01E02.1080p.WEB-DL") is
+written without a title, so that Jellyfin fetches it.
 
 ## Protocol (v1)
 
@@ -72,8 +79,9 @@ You need the .NET 10 SDK, and Docker for the end-to-end test.
 
 ```bash
 dotnet test Bloom.slnx                               # unit tests
-./dev/e2e.sh                                         # two real Jellyfin 12.4 servers become friends: ~65 checks
+./dev/e2e.sh                                         # two real Jellyfin 12.4 servers become friends: ~160 checks
 DEMO=1 ./dev/e2e.sh                                  # same, then leaves Alice (localhost:8101) and Bob (:8102) running, admin/admin
+REAL=1 ./dev/e2e.sh                                  # like real libraries: unidentified file names, a show filed in two folders
 dotnet publish src/Jellyfin.Plugin.Bloom -c Release  # the plugin: Jellyfin.Plugin.Bloom.dll
 ```
 

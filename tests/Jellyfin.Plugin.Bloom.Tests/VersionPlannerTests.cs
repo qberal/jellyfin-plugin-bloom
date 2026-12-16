@@ -169,4 +169,43 @@ public sealed class VersionPlannerTests
         Assert.Equal(Mine, plan[Alice]);
         Assert.Null(plan[Claire]);
     }
+
+    [Fact]
+    public void ASeriesSeveralFriendsHaveNamesThemAllOnEachCopy()
+    {
+        // Pluribus at Alix's and Dimitri's, Andor twice at Dimitri's (one folder per season), Euphoria at ours and Alix's.
+        var alixPluribus = Guid.Parse("00000000-0000-0000-0000-0000000000a1");
+        var dimitriPluribus = Guid.Parse("00000000-0000-0000-0000-0000000000d1");
+        var andor1 = Guid.Parse("00000000-0000-0000-0000-0000000000d2");
+        var andor2 = Guid.Parse("00000000-0000-0000-0000-0000000000d3");
+        var ourEuphoria = Guid.Parse("00000000-0000-0000-0000-000000000003");
+        var alixEuphoria = Guid.Parse("00000000-0000-0000-0000-0000000000a2");
+        var friends = new Dictionary<Guid, string>
+        {
+            [alixPluribus] = "alix", [dimitriPluribus] = "dimitri", [andor1] = "dimitri", [andor2] = "dimitri", [alixEuphoria] = "alix"
+        };
+        VersionCandidate Series(Guid id, string key, IReadOnlyCollection<Guid>? audience = null) => new(id, friends.ContainsKey(id), [key], 0, null, audience);
+
+        var shared = VersionPlanner.SharedSeries(
+            [
+                Series(alixPluribus, "tvdb:436457"), Series(dimitriPluribus, "tvdb:436457"),
+                Series(andor1, "tvdb:393189"), Series(andor2, "tvdb:393189"),
+                Series(ourEuphoria, "tvdb:360261"), Series(alixEuphoria, "tvdb:360261")
+            ],
+            id => friends.GetValueOrDefault(id),
+            ["dimitri", "alix"]);
+
+        // Each copy's own friend first: its poster is the one shown when Jellyfin picks it.
+        Assert.Equal(["alix", "dimitri"], shared[alixPluribus]);
+        Assert.Equal(["dimitri", "alix"], shared[dimitriPluribus]);
+        Assert.Equal(2, shared.Count);
+
+        // A friend only some users see is not named on a poster the others see.
+        shared = VersionPlanner.SharedSeries(
+            [Series(alixPluribus, "tvdb:436457"), Series(dimitriPluribus, "tvdb:436457", [Me])],
+            id => friends.GetValueOrDefault(id),
+            []);
+        Assert.False(shared.ContainsKey(alixPluribus));
+        Assert.Equal(["dimitri", "alix"], shared[dimitriPluribus]);
+    }
 }

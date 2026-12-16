@@ -39,7 +39,12 @@ what you share. Then:
   episode in another quality, your friend's copy becomes a **version** in Jellyfin's version picker ("Alice
   4K"), and yours stays the default. When several friends have a movie or episode you don't, it shows once, with
   a version for each of them (the best one plays by default), and its badge names them all ("Alice · Carol"). In
-  a show, only the episodes you're missing are added.
+  a show, only the episodes you're missing are added. A show that you and a friend have, or that several friends
+  have, shows once: Bloom ticks *Automatically merge series that are spread across multiple folders* in the show
+  libraries it adds a friend's folder to (Jellyfin's web client leaves it unticked).
+- **Tidy names.** When a friend's Jellyfin could not identify a movie or show, it keeps the names of its files.
+  Bloom tidies them so that yours can look it up: "Chernobyl COMPLETE Season 1" becomes *Chernobyl*, an episode
+  named "The.Gentlemen.S02E01.WEBDL" gets its title from TheTVDB or TMDB instead.
 - **It stays up to date.** When a friend adds something, their server tells yours, which updates within minutes.
   A full sync also runs every 6 hours.
 - **Radarr, Sonarr and Jellyseerr know what your friends have** (optional): they don't download it a second time.

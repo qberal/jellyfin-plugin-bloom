@@ -113,6 +113,16 @@ public sealed class CatalogService
         return (ext.Length > 0 ? rest[..^ext.Length] : rest).Replace(Path.DirectorySeparatorChar, '/');
     }
 
+    /// <summary>
+    /// Names a friend's series across syncs and scans: its folder under the media root, with '/' separators
+    /// ("&lt;friend id&gt;/&lt;library&gt;/&lt;folder&gt;"). Unlike <see cref="FederatedKey"/>, nothing that looks like
+    /// an extension is cut ("Mr. Robot (2015)").
+    /// </summary>
+    /// <param name="path">Path of the series folder.</param>
+    /// <returns>The key, or null for our own series.</returns>
+    public string? FederatedFolderKey(string? path)
+        => IsFederatedPath(path) ? path![MediaRootPrefix().Length..].TrimEnd(Path.DirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/') : null;
+
     private string MediaRootPrefix() => _store.GetMediaRoot().TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
     /// <summary>

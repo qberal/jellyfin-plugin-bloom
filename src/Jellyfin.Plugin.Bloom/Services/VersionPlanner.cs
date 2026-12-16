@@ -77,6 +77,46 @@ public static class VersionPlanner
         return result;
     }
 
+    /// <summary>
+    /// Lists the friends to name on the posters of each series only friends have. Jellyfin shows such a series once,
+    /// with one copy's poster and the others' seasons merged in: each copy's badge names its own friend first, then the
+    /// others. Not a friend some of the users who see that copy don't see: its name would tell them it exists.
+    /// </summary>
+    /// <param name="series">Every series of the library (their provider keys, audiences and whether they are a friend's).</param>
+    /// <param name="friendOf">The friend a series comes from.</param>
+    /// <param name="friendOrder">Friends in the order they are named after the copy's own.</param>
+    /// <returns>For every copy of such a series that more than one friend has, the friends to name.</returns>
+    public static Dictionary<Guid, List<string>> SharedSeries(IReadOnlyList<VersionCandidate> series, Func<Guid, string?> friendOf, IReadOnlyList<string> friendOrder)
+    {
+        var rank = friendOrder.Select((id, i) => (id, i)).DistinctBy(p => p.id).ToDictionary(p => p.id, p => p.i, StringComparer.Ordinal);
+        var result = new Dictionary<Guid, List<string>>();
+        foreach (var group in Groups(series).Where(g => g.Count > 1 && g.All(s => s.Federated)))
+        {
+            foreach (var copy in group)
+            {
+                if (friendOf(copy.Id) is not string own)
+                {
+                    continue;
+                }
+
+                var friends = group
+                    .Where(other => Covers(other.Audience, copy.Audience))
+                    .Select(other => friendOf(other.Id))
+                    .OfType<string>()
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(id => id == own ? -1 : rank.GetValueOrDefault(id, int.MaxValue))
+                    .ThenBy(id => id, StringComparer.Ordinal)
+                    .ToList();
+                if (friends.Count > 1)
+                {
+                    result[copy.Id] = friends;
+                }
+            }
+        }
+
+        return result;
+    }
+
     private static VersionCandidate PickPrimary(List<VersionCandidate> group)
     {
         var ids = group.Select(m => m.Id).ToHashSet();
@@ -113,9 +153,11 @@ public static class VersionPlanner
         => outer is null || (inner is not null && inner.All(outer.Contains));
 
     /// <summary>
-    /// Groups movies sharing a provider id (directly or through another copy).
+    /// Groups movies (or series) sharing a provider id (directly or through another copy).
     /// </summary>
-    private static IEnumerable<List<VersionCandidate>> Groups(IReadOnlyList<VersionCandidate> movies)
+    /// <param name="movies">Movies or series.</param>
+    /// <returns>The groups, one per movie or series.</returns>
+    internal static IEnumerable<List<VersionCandidate>> Groups(IReadOnlyList<VersionCandidate> movies)
     {
         var parent = Enumerable.Range(0, movies.Count).ToArray();
         int Find(int i)

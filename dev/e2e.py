@@ -158,7 +158,7 @@ def wait_up(base):
     raise SystemExit("serveur injoignable: " + base)
 
 
-def setup_server(key, mixed=False, trickplay=False):
+def setup_server(key, mixed=False, trickplay=False, root="/media"):
     srv = SERVERS[key]
     base = srv["host"]
     info = wait_up(base)
@@ -181,16 +181,18 @@ def setup_server(key, mixed=False, trickplay=False):
     _, folders = request(base, "GET", "/Library/VirtualFolders", token=srv["token"])
     names = {f["Name"] for f in folders}
     movies_name, shows_name = srv["libs"]
-    libraries = [(movies_name, "movies", ["/media/movies"]), (shows_name, "tvshows", ["/media/shows"])]
+    libraries = [(movies_name, "movies", [root + "/movies"]), (shows_name, "tvshows", [root + "/shows"])]
     if mixed:
-        libraries = [("Mixed", None, ["/media/movies", "/media/shows"])]
+        libraries = [("Mixed", None, [root + "/movies", root + "/shows"])]
     for name, ctype, paths in libraries:
         if name not in names:
             params = {"name": name, "refreshLibrary": "true"}
             if ctype is not None:
                 params["collectionType"] = ctype
+            # As the web client creates them: "Automatically merge series that are spread across multiple folders"
+            # unticked. The API alone would tick it, and hide the series a friend's folder doubles.
             options = {"PathInfos": [{"Path": path} for path in paths], "EnableRealtimeMonitor": False,
-                       "EnableTrickplayImageExtraction": trickplay}
+                       "EnableTrickplayImageExtraction": trickplay, "EnableAutomaticSeriesGrouping": False}
             status, res = request(base, "POST", "/Library/VirtualFolders?" + urllib.parse.urlencode(params), {"LibraryOptions": options}, token=srv["token"])
             assert status in (200, 204), res
 
@@ -198,6 +200,23 @@ def setup_server(key, mixed=False, trickplay=False):
 def api(key, method, path, body=None):
     srv = SERVERS[key]
     return request(srv["host"], method, path, body, token=srv["token"])
+
+
+def library(key, name):
+    _, folders = api(key, "GET", "/Library/VirtualFolders")
+    return next(f for f in folders if f["Name"] == name)
+
+
+def merges_series(key, name):
+    """Whether a library has "Automatically merge series that are spread across multiple folders" ticked."""
+    return library(key, name)["LibraryOptions"].get("EnableAutomaticSeriesGrouping")
+
+
+def set_merges_series(key, name, on):
+    folder = library(key, name)
+    options = dict(folder["LibraryOptions"], EnableAutomaticSeriesGrouping=on)
+    code, res = api(key, "POST", "/Library/VirtualFolders/LibraryOptions", {"Id": folder["ItemId"], "LibraryOptions": options})
+    assert code in (200, 204), res
 
 
 def wait_idle(key):
@@ -460,6 +479,56 @@ def test_mixed_library():
     print("Mixed-to-specific and specific-to-mixed imports passed.")
 
 
+def test_real_names():
+    """Like real libraries: what Alice's Jellyfin could not identify keeps the names of its files ("Chernobyl COMPLETE
+    Season 1", "Interstellar (2014) (2014) [1080p]", "The.Gentlemen.S02E01.WEBDL"), and one of her series is filed in
+    two folders, one season each (Andor at a friend's)."""
+    print("== Préparation : Alice partage /media/real, comme une vraie bibliothèque")
+    expected = {"alice": (1, 4), "bob": (3, 2)}
+    for key, srv in SERVERS.items():
+        setup_server(key, root="/media/real" if key == "alice" else "/media")
+        for attempt in range(60):
+            wait_idle(key)
+            if (len(items(key, "Movie")), len(items(key, "Episode"))) == expected[key]:
+                break
+            if attempt % 5 == 4:
+                api(key, "POST", "/Library/Refresh")
+            time.sleep(1)
+        code, _ = api(key, "POST", "/Bloom/Admin/Settings", {"PublicUrl": srv["internal"], "ServerName": srv["name"]})
+        assert code == 204
+    print("     chez Alice :", titles("alice", "Series"), titles("alice", "Movie"), sorted(i["Name"] for i in items("alice", "Episode")))
+
+    _, alice = api("alice", "GET", "/Bloom/Admin/Status")
+    code, invite = api("alice", "POST", "/Bloom/Admin/Invites", {"SharedLibraryIds": [lib["Id"] for lib in alice["ShareableLibraries"]]})
+    assert code == 200, invite
+    _, bob = api("bob", "GET", "/Bloom/Admin/Status")
+    code, peer = api("bob", "POST", "/Bloom/Admin/Invites/Accept", {
+        "Code": invite["Code"], "SharedLibraryIds": [lib["Id"] for lib in bob["ShareableLibraries"]]
+    })
+    assert code == 200, peer
+    time.sleep(3)  # laisse finir la synchro automatique lancée par l'acceptation
+    code, res = api("bob", "POST", f"/Bloom/Admin/Peers/{peer['Id']}/Sync")
+    check(code == 200, f"Bob synchronise Alice ({res})")
+    wait_idle("bob")
+
+    print("== Chez Bob")
+    series = {i["Name"]: i for i in items("bob", "Series")}
+    print("     séries :", sorted(series))
+    check(sorted(series) == ["Les Zorglons", "Plinkovar Saga", "Série de Test"],
+          "« Les Zorglons COMPLETE Season 1 » s'appelle « Les Zorglons », et « Plinkovar Saga », rangée dans deux dossiers chez Alice, ne s'affiche qu'une fois")
+    _, seasons = api("bob", "GET", f"/Shows/{series['Plinkovar Saga']['Id']}/Seasons?userId={SERVERS['bob']['user']}")
+    check([s.get("IndexNumber") for s in seasons["Items"]] == [1, 2], "… avec ses deux saisons")
+    names = sorted((i.get("IndexNumber"), i["Name"]) for i in items("bob", "Episode") if i.get("SeriesName") == "Les Zorglons")
+    print("     épisodes des Zorglons :", names)
+    check(len(names) == 2 and names[0] == (1, "Le Depart"), "« Les.Zorglons.S01E01.Le.Depart.1080p.WEB-DL » s'appelle « Le Depart »")
+    # E02 has no title left: Bob's Jellyfin asks TheTVDB and TMDB, which don't know the Zorglons, and falls back to the
+    # name of the file Bloom wrote ("Les Zorglons S01E02 - Alice SD").
+    check(not any("WEBDL" in name or "." in name for _, name in names), "… et aucun épisode ne garde le nom de fichier qu'il a chez Alice")
+    movie = next((i for i in items("bob", "Movie") if i["Name"].startswith("Le Plinkofilm")), {})
+    check((movie.get("Name"), movie.get("ProductionYear")) == ("Le Plinkofilm", 2019), f"« Le Plinkofilm (2019) (2019) [1080p] » s'appelle « Le Plinkofilm » (2019) ({movie.get('Name')})")
+    check(merges_series("bob", "TV Shows"), "« TV Shows » fusionne les séries réparties dans plusieurs dossiers")
+
+
 def main():
     print("== Préparation des serveurs")
     for key in SERVERS:
@@ -569,6 +638,17 @@ def main():
     check(bob_eps == all_eps, "Bob reçoit les épisodes qui lui manquent, sans doublon")
     check(episodes("alice") == all_eps, "Alice a tous les épisodes, sans doublon")
     check(titles("bob", "Series") == ["Série de Test"], "la série d'Alice est fusionnée avec celle de Bob (une seule série)")
+    check(merges_series("bob", "TV Shows"), "… parce que Bloom a coché « fusionner les séries réparties dans plusieurs dossiers » dans « TV Shows »")
+
+    # A server set up before Bloom 0.4.8: the option stayed unticked, and the series showed up once per folder.
+    set_merges_series("bob", "TV Shows", False)
+    api("bob", "POST", "/Library/Refresh")
+    wait_idle("bob")
+    check(titles("bob", "Series") == ["Série de Test", "Série de Test"], "sans cette option, la série de Bob et celle d'Alice s'affichent chacune de leur côté")
+    code, res = api("bob", "POST", f"/Bloom/Admin/Peers/{alice_id}/Sync")
+    wait_idle("bob")
+    check(code == 200 and merges_series("bob", "TV Shows") and titles("bob", "Series") == ["Série de Test"],
+          "à la synchro suivante, Bloom recoche l'option et la série ne s'affiche plus qu'une fois")
 
     _, st_bob = api("bob", "GET", "/Bloom/Admin/Status")
     imports = {i["RemoteLibraryName"]: i for i in st_bob["Peers"][0]["Imports"]}
@@ -1051,5 +1131,13 @@ if __name__ == "__main__":
         test_trickplay()
     elif os.environ.get("MIXED") == "1":
         test_mixed_library()
+    elif os.environ.get("REAL") == "1":
+        test_real_names()
+        if FAILURES:
+            print(f"ÉCHEC : {len(FAILURES)} vérification(s) ratée(s)")
+            for f in FAILURES:
+                print("  -", f)
+            sys.exit(1)
+        print("Tout est OK.")
     else:
         main()

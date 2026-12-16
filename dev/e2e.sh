@@ -7,6 +7,7 @@
 #                           (il faut Internet : Radarr et Sonarr y cherchent les fiches des films et séries)
 #   MIXED=1 ./dev/e2e.sh  → teste le partage et le retrait d'une bibliothèque mixte d'Alice
 #   TRICKPLAY=1 ./dev/e2e.sh → teste les aperçus de navigation entre deux serveurs
+#   REAL=1 ./dev/e2e.sh   → comme de vraies bibliothèques : noms de fichiers non identifiés, série rangée dans deux dossiers
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,7 +24,7 @@ for d in radarr/config radarr/movies sonarr/config sonarr/tv; do
   mkdir -p "data/$d"
   find "data/$d" -mindepth 1 -delete
 done
-if [ ! -f data/.media-v3 ]; then
+if [ ! -f data/.media-v4 ]; then
   docker run --rm -v "$PWD":/work -w /work --entrypoint /bin/bash -e FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg jellyfin/jellyfin:12.4 ./make-media.sh
 fi
 for s in alice bob; do

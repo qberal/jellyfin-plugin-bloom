@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Bloom.Models;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
@@ -123,14 +124,14 @@ public sealed class LibraryIntegration
                 changed = true;
             }
 
-            return changed;
+            return EnsureSeriesMerged(target, import) | changed;
         }
 
         // Separate library.
         var existing = folders.FirstOrDefault(f => string.Equals(f.Name, import.CreatedLibrary, StringComparison.Ordinal));
         if (existing is not null && existing.Locations.Any(l => SamePath(l, directory)))
         {
-            return changed;
+            return EnsureSeriesMerged(existing, import) | changed;
         }
 
         var name = $"{import.RemoteLibraryName} ({peerName})";
@@ -142,7 +143,8 @@ public sealed class LibraryIntegration
             ExtractChapterImagesDuringLibraryScan = false,
             EnableTrickplayImageExtraction = false,
             ExtractTrickplayImagesDuringLibraryScan = false,
-            SaveLocalMetadata = false
+            SaveLocalMetadata = false,
+            EnableAutomaticSeriesGrouping = true
         };
 
         _logger.LogInformation("Bloom: creating library {Library} for {Dir}", name, directory);
@@ -195,6 +197,35 @@ public sealed class LibraryIntegration
 
     private static CollectionTypeOptions ToOptions(string collectionType)
         => collectionType == "tvshows" ? CollectionTypeOptions.tvshows : CollectionTypeOptions.movies;
+
+    /// <summary>
+    /// Makes a library that holds a friend's shows merge the series spread across its folders (Jellyfin's
+    /// <i>Automatically merge series that are spread across multiple folders</i>). Each friend's shows are a folder of
+    /// their own: without it, a series we have, or that two friends have, shows up once per folder.
+    /// </summary>
+    /// <param name="library">The library holding the friend's folder.</param>
+    /// <param name="import">What is imported there.</param>
+    /// <returns>Whether the option was turned on (the library must be scanned again).</returns>
+    private bool EnsureSeriesMerged(VirtualFolderInfo library, ImportRecord import)
+    {
+        if (import.CollectionType != "tvshows"
+            || !Guid.TryParse(library.ItemId, out var id)
+            || _libraryManager.GetItemById(id) is not CollectionFolder folder)
+        {
+            return false;
+        }
+
+        var options = folder.GetLibraryOptions();
+        if (options.EnableAutomaticSeriesGrouping)
+        {
+            return false;
+        }
+
+        _logger.LogInformation("Bloom: library {Library} now merges the series spread across its folders", library.Name);
+        options.EnableAutomaticSeriesGrouping = true;
+        folder.UpdateLibraryOptions(options);
+        return true;
+    }
 
     private async Task DetachFromAsync(VirtualFolderInfo holder, string directory, ImportRecord import)
     {

@@ -167,16 +167,18 @@ public sealed class VersionLinker : ILibraryPostScanTask
         .DistinctBy(v => v.Id)
         .ToList();
 
+    private List<BaseItem> SeriesOf(CollectionFolder folder) => _libraryManager.GetItemList(
+            new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Series], Recursive = true, IsVirtualItem = false, DtoOptions = Light(true) },
+            [folder])
+        .DistinctBy(s => s.Id)
+        .ToList();
+
     /// <summary>
     /// What identifies the same episode everywhere: any provider id of its series, plus its numbers.
     /// </summary>
-    private Dictionary<Guid, List<string>> EpisodeKeys(CollectionFolder folder, List<Video> episodes)
+    private static Dictionary<Guid, List<string>> EpisodeKeys(List<BaseItem> series, List<Video> episodes)
     {
-        var seriesKeys = _libraryManager.GetItemList(
-                new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Series], Recursive = true, IsVirtualItem = false, DtoOptions = Light(true) },
-                [folder])
-            .DistinctBy(s => s.Id)
-            .ToDictionary(s => s.Id, s => OwnedIndex.Keys(s.ProviderIds).ToList());
+        var seriesKeys = series.ToDictionary(s => s.Id, s => OwnedIndex.Keys(s.ProviderIds).ToList());
 
         return episodes.ToDictionary(v => v.Id, v =>
         {
@@ -224,13 +226,31 @@ public sealed class VersionLinker : ILibraryPostScanTask
             return;
         }
 
-        var keys = type == "movies"
-            ? movies.ToDictionary(m => m.Id, m => OwnedIndex.Keys(m.ProviderIds).ToList())
-            : EpisodeKeys(folder, movies);
-        var keyCounts = keys.Values.SelectMany(k => k).GroupBy(k => k, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-        var audiences = _store.Snapshot().Peers.ToDictionary(p => p.Id, p => p.VisibleTo, StringComparer.Ordinal);
+        var peers = _store.Snapshot().Peers;
+        var audiences = peers.ToDictionary(p => p.Id, p => p.VisibleTo, StringComparer.Ordinal);
         IReadOnlyCollection<Guid>? AudienceOf(string? path)
             => _catalog.PeerIdOf(path) is string peerId && audiences.TryGetValue(peerId, out var users) ? users : null;
+
+        List<BaseItem> series = type == "movies" ? [] : SeriesOf(folder);
+        if (type != "movies")
+        {
+            // A series only friends have shows one friend's poster, with the others' seasons merged in (the library
+            // merges series spread across folders): every copy's badge names all the friends who have it.
+            var paths = series.ToDictionary(s => s.Id, s => s.Path);
+            var copies = series.Select(s => new VersionCandidate(s.Id, _catalog.IsFederatedPath(s.Path), OwnedIndex.Keys(s.ProviderIds).ToList(), 0, null, AudienceOf(s.Path))).ToList();
+            foreach (var (id, friends) in VersionPlanner.SharedSeries(copies, id => _catalog.PeerIdOf(paths[id]), peers.Select(p => p.Id).ToList()))
+            {
+                if (_catalog.FederatedFolderKey(paths[id]) is string key)
+                {
+                    shared[key] = friends;
+                }
+            }
+        }
+
+        var keys = type == "movies"
+            ? movies.ToDictionary(m => m.Id, m => OwnedIndex.Keys(m.ProviderIds).ToList())
+            : EpisodeKeys(series, movies);
+        var keyCounts = keys.Values.SelectMany(k => k).GroupBy(k => k, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var candidates = movies.Select(m => new VersionCandidate(
                 m.Id,
                 _catalog.IsFederatedPath(m.Path),

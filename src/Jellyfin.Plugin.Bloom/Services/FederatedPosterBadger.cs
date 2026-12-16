@@ -285,6 +285,7 @@ public sealed class FederatedPosterBadger
             return null;
         }
 
+        string? key = null;
         if (item is Series or Season)
         {
             var series = item as Series ?? (item is Season s && s.SeriesId != Guid.Empty ? _libraryManager.GetItemById(s.SeriesId) as Series : null);
@@ -297,14 +298,18 @@ public sealed class FederatedPosterBadger
                 {
                     return null;
                 }
+
+                key = _catalog.FederatedFolderKey(series.Path);
             }
         }
+        else if (item is Movie or Episode)
+        {
+            key = _catalog.FederatedKey(item.Path);
+        }
 
-        // A movie or episode several friends have: the placeholder names them all. A poster Jellyfin fetched itself
-        // keeps the name it was first drawn with (its original is gone).
-        var label = item is Movie or Episode
-            ? _shared?.Label(_catalog.FederatedKey(item.Path), id => state.Peers.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal))?.ShownName())
-            : null;
+        // A movie, episode or series several friends have: the placeholder names them all. A poster Jellyfin fetched
+        // itself keeps the name it was first drawn with (its original is gone).
+        var label = _shared?.Label(key, id => state.Peers.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal))?.ShownName());
         return new BadgeSpec(label ?? peer.ShownName(), PosterBadge.ParseStyle(state.Settings.BadgeStyle), PosterBadge.FriendColor(peer.Id));
     }
 

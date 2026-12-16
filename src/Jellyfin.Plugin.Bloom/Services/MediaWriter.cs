@@ -239,7 +239,8 @@ public sealed class OwnedIndex
 public sealed record RemoteFile(string ItemId, string Kind, string Tag, BadgeSpec? Badge = null, bool PortraitCard = true)
 {
     /// <summary>Gets what identifies this exact file in the sync state (changes when it must be fetched again).</summary>
-    public string StateTag => Badge is null ? $"{Kind}:{Tag}" : $"{Kind}:{Tag}#badge:{Badge.Tag}";
+    /// <remarks>Episode images badged before Bloom kept the badge inside a 4:3 crop are drawn again ("#4:3").</remarks>
+    public string StateTag => Badge is null ? $"{Kind}:{Tag}" : $"{Kind}:{Tag}#badge:{Badge.Tag}" + (PortraitCard ? string.Empty : "#4:3");
 }
 
 /// <summary>Outcome of writing one library.</summary>
@@ -314,9 +315,9 @@ public sealed partial class MediaWriter
     public bool OfferVersions { get; init; }
 
     /// <summary>
-    /// Gets the badge label of a movie or episode shown with other friends' copies ("Alice · Carol"), by the path of its
-    /// video in the library folder without extension ("Title (2010) [tmdbid-1]/Title (2010) - Alice 4K"); null when
-    /// it stands for this friend alone.
+    /// Gets the badge label of a movie, episode or series shown with other friends' copies ("Alice · Carol"), by the
+    /// path of its video in the library folder without extension ("Title (2010) [tmdbid-1]/Title (2010) - Alice 4K"),
+    /// or of its folder for a series ("Show (2010) [tvdbid-1]"); null when it stands for this friend alone.
     /// </summary>
     public Func<string, string?>? SharedLabel { get; init; }
 
@@ -406,8 +407,8 @@ public sealed partial class MediaWriter
             item.Genres ??= [];
             item.Studios ??= [];
             item.Tags ??= [];
+            Retitle(item);
         }
-
 
         // File names keep the name the friend had when their items were first written: only a friend with nothing
         // on disk takes their current name. Badges and tags follow the current name.
@@ -521,6 +522,54 @@ public sealed partial class MediaWriter
     {
         var lower = (ext ?? string.Empty).ToLowerInvariant();
         return allowed.Contains(lower, StringComparer.Ordinal) ? lower : fallback;
+    }
+
+    /// <summary>
+    /// Gives a title to what the friend's Jellyfin only knows by its file name: an unidentified movie or series
+    /// ("Chernobyl COMPLETE Season 1" → "Chernobyl"), so that ours can identify it, and an episode named after its file
+    /// ("The.Wire.S01E01.The.Target.REMASTERED" → "The Target", or no title for ours to look up).
+    /// </summary>
+    /// <param name="item">A friend's item, changed in place.</param>
+    internal static void Retitle(CatalogItem item)
+    {
+        if (item.Type == "Episode")
+        {
+            var title = ReleaseNames.EpisodeTitle(item.Name);
+            if (title != item.Name)
+            {
+                item.Name = title ?? string.Empty;
+                item.SortName = null;
+            }
+
+            return;
+        }
+
+        if (item.Type is not ("Movie" or "Series") || !ReleaseNames.IsUnidentified(item.ProviderIds))
+        {
+            return;
+        }
+
+        var (name, year) = ReleaseNames.Clean(item.Name, item.Year, item.Type == "Series");
+        if (name == item.Name && year == item.Year)
+        {
+            return;
+        }
+
+        if (item.OriginalTitle == item.Name)
+        {
+            item.OriginalTitle = null;
+        }
+
+        // A year dropped with a season number was the season's: so are its dates.
+        if (year is null && item.Year is not null)
+        {
+            item.PremiereDate = null;
+            item.EndDate = null;
+        }
+
+        item.Name = name;
+        item.Year = year;
+        item.SortName = null;
     }
 
     private static string Hash(string content) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)), 0, 12);
@@ -691,11 +740,12 @@ public sealed partial class MediaWriter
                 continue;
             }
 
-            // A series we already have is shown with our own poster (seasons are merged): only badge
-            // the series and season posters when the whole series comes from the friend.
-            var seriesBadge = owned?.OwnsSeries(series) == true ? null : Badge;
             var seriesName = SafeName(series.Name);
             var folder = FolderName(series, BaseName(series), ["tvdb", "tmdb", "imdb"], usedFolders);
+
+            // A series we already have is shown with our own poster (seasons are merged): only badge
+            // the series and season posters when the whole series comes from friends, naming all of them.
+            var seriesBadge = owned?.OwnsSeries(series) == true ? null : BadgeOf(folder);
             desired[$"{folder}/tvshow.nfo"] = NfoBuilder.Series(series, peerName);
             AddImages(desired, series, folder, MovieImageNames, seriesBadge);
 
@@ -744,7 +794,7 @@ public sealed partial class MediaWriter
         }
     }
 
-    // Only one copy's image is shown for a movie or episode several friends have: its badge names them all.
+    // Only one copy's image is shown for a movie, episode or series several friends have: its badge names them all.
     private BadgeSpec? BadgeOf(string video) => Badge is not null && SharedLabel?.Invoke(video) is { Length: > 0 } label
         ? Badge with { Label = label }
         : Badge;

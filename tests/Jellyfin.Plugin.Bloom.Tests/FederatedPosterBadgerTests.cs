@@ -333,6 +333,35 @@ public sealed class FederatedPosterBadgerTests : IDisposable
     }
 
     [Theory]
+    [InlineData(3840, 2160)]
+    [InlineData(1920, 800)]
+    public void EpisodeImageKeepsBadgeInsideWhatTheEpisodeListShows(int width, int height)
+    {
+        // The web client's episode list crops images to 3:2 (11:8 on a phone): "Dimitri" lost its first letter.
+        var path = Path.Combine(_root, $"episode-{width}x{height}.jpg");
+        WriteUniformPoster(path, new SKColor(220, 220, 220), width, height);
+
+        var badge = new BadgeSpec("Dimitri", BadgeStyle.Glass, PosterBadge.FriendColor("028aafd7c1bdc8f6f09348642a860ee5"));
+        Assert.True(PosterBadge.TryApply(path, badge, NullLogger.Instance, portraitCard: false));
+
+        using var bitmap = SKBitmap.Decode(path);
+        var listX = (width - (height * 11f / 8f)) / 2f;
+        var y = (int)Math.Round(height * 0.93);
+        var croppedMinBlue = Enumerable.Range(0, (int)listX).Min(x => bitmap.GetPixel(x, y).Blue);
+        Assert.True(croppedMinBlue > 190, $"badge drawn where the list crops the image (min blue {croppedMinBlue})");
+        var shownMinBlue = Enumerable.Range((int)listX, width / 4).Min(x => bitmap.GetPixel(x, y).Blue);
+        Assert.True(shownMinBlue < 120, $"badge expected inside [{listX}..] (min blue {shownMinBlue})");
+    }
+
+    [Fact]
+    public void EpisodeImagesBadgedBeforeAreDrawnAgain()
+    {
+        var badge = new BadgeSpec("Dimitri", BadgeStyle.PosterGlass, 0x007AFF);
+        Assert.Equal("Primary:t#badge:" + badge.Tag, new RemoteFile("1", "Primary", "t", badge).StateTag);
+        Assert.Equal("Primary:t#badge:" + badge.Tag + "#4:3", new RemoteFile("1", "Primary", "t", badge, PortraitCard: false).StateTag);
+    }
+
+    [Theory]
     [InlineData(2044, 809)]
     [InlineData(1280, 720)]
     public void WidePosterPlacesBadgeInsideCenteredPortraitCrop(int width, int height)

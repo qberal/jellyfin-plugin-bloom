@@ -40,6 +40,14 @@
 
 Après chaque analyse de bibliothèque, Bloom regroupe les copies d'un même film ou épisode (reconnues par
 identifiant TMDB, IMDb ou TVDB, puis comparées par taille de fichier) avec la fonction « versions » de Jellyfin.
+Une série répartie dans plusieurs dossiers (le vôtre et celui d'un ami, ou ceux de deux amis) est fusionnée par
+Jellyfin lui-même : Bloom coche *Fusionner automatiquement les séries qui sont réparties dans plusieurs dossiers*
+dans les médiathèques de séries où il ajoute un dossier, et une analyse suit.
+
+Ce que le Jellyfin d'un ami n'a pas su identifier (sans identifiant TMDB, IMDb ou TVDB) arrive avec le nom de ses
+fichiers. Bloom retire ce qui ne fait pas partie du titre (qualité, source, codec, langue, groupe de release,
+« COMPLETE Season 1 », une année écrite deux fois) en gardant l'année, et un épisode qui porte le nom de son
+fichier (« Serie.S01E02.1080p.WEB-DL ») est écrit sans titre, pour que Jellyfin aille le chercher.
 
 ## Protocole (v1)
 
@@ -74,8 +82,9 @@ Il faut le SDK .NET 10, et Docker pour le test de bout en bout.
 
 ```bash
 dotnet test Bloom.slnx                               # tests unitaires
-./dev/e2e.sh                                         # deux vrais Jellyfin 12.4 deviennent amis : ~65 vérifications
+./dev/e2e.sh                                         # deux vrais Jellyfin 12.4 deviennent amis : ~160 vérifications
 DEMO=1 ./dev/e2e.sh                                  # idem, puis laisse tourner Alice (localhost:8101) et Bob (:8102), admin/admin
+REAL=1 ./dev/e2e.sh                                  # comme de vraies bibliothèques : noms de fichiers non identifiés, série rangée dans deux dossiers
 dotnet publish src/Jellyfin.Plugin.Bloom -c Release  # le plugin : Jellyfin.Plugin.Bloom.dll
 ```
 

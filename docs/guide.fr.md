@@ -43,6 +43,12 @@ choisit ce qu'on partage. Ensuite :
   Jellyfin (« Alice 4K »), et la vôtre reste celle lue par défaut. Quand plusieurs amis ont un film ou un épisode
   que vous n'avez pas, il n'apparaît qu'une fois, avec une version par ami (la meilleure est lue par défaut), et
   son badge les nomme tous (« Alice · Carol »). Dans une série, seuls les épisodes qui vous manquent sont ajoutés.
+  Une série que vous avez aussi, ou que plusieurs amis ont, n'apparaît qu'une fois : Bloom coche *Fusionner
+  automatiquement les séries qui sont réparties dans plusieurs dossiers* dans les médiathèques de séries où il
+  ajoute le dossier d'un ami (le client web de Jellyfin la laisse décochée).
+- **Des noms propres.** Quand le Jellyfin d'un ami n'a pas su identifier un film ou une série, il garde le nom de
+  ses fichiers. Bloom le nettoie pour que le vôtre puisse le trouver : « Chernobyl COMPLETE Season 1 » devient
+  *Chernobyl*, et un épisode nommé « The.Gentlemen.S02E01.WEBDL » prend son titre sur TheTVDB ou TMDB.
 - **Tout reste à jour.** Quand un ami ajoute quelque chose, son serveur prévient le vôtre, qui se met à jour dans
   les minutes qui suivent. Une synchronisation complète passe aussi toutes les 6 heures.
 - **Radarr, Sonarr et Jellyseerr savent ce qu'ont vos amis** (facultatif) : ils ne le téléchargent pas une deuxième

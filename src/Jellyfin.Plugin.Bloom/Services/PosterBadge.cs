@@ -504,6 +504,9 @@ public static class PosterBadge
     /// <summary>One badge being drawn: sizes come from the short side, so posters and episode images match.</summary>
     private sealed class Drawing
     {
+        // The narrowest frame clients show an episode image in, with its sides cut off (cover cropping).
+        private const float LandscapeFrame = 4f / 3f;
+
         private readonly SKCanvas _canvas;
         private readonly SKBitmap _bitmap;
         private readonly string _text;
@@ -525,6 +528,12 @@ public static class PosterBadge
             if (portraitCard && _h > 0 && _w > _h * 0.75f)
             {
                 _frameW = _h * (2f / 3f);
+                _frameX = (_w - _frameW) / 2f;
+            }
+            else if (!portraitCard && _h > 0 && _w > _h * LandscapeFrame)
+            {
+                // Episode images are cropped too: to 3:2 in the web client's episode list, 11:8 on a phone.
+                _frameW = _h * LandscapeFrame;
                 _frameX = (_w - _frameW) / 2f;
             }
             else

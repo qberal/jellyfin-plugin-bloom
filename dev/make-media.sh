@@ -58,5 +58,28 @@ show data/bob/media "Série de Test" 2021 800001 purple
 mkdir -p "data/bob/media/shows/Série de Test/Season 01"
 cp "data/alice/media/shows/Série de Test/Season 01/Série de Test S01E01".* "data/bob/media/shows/Série de Test/Season 01/"
 episode data/bob/media "Série de Test" 1 3 purple 640x360
-touch data/.media-v3
+# Comme dans de vraies bibliothèques (REAL=1 ./dev/e2e.sh), pris chez de vrais amis : ce que le Jellyfin d'Alice n'a
+# pas su identifier garde le nom de ses fichiers, et une même série est rangée dans deux dossiers (une saison chacun).
+real=data/alice/media/real
+zorglons="$real/shows/Les Zorglons COMPLETE Season 1"
+mkdir -p "$zorglons"
+video "$zorglons/Les.Zorglons.S01E01.Le.Depart.1080p.WEB-DL.mkv" 6 teal
+video "$zorglons/Les.Zorglons.S01E02.WEBDL.mkv" 6 teal
+show "$real" "Plinkovar Saga" 2020 800002 olive
+episode "$real" "Plinkovar Saga" 1 1 olive
+mkdir -p "$real/shows/Plinkovar Saga (2020)"
+poster "$real/shows/Plinkovar Saga (2020)/poster.jpg" olive
+cat > "$real/shows/Plinkovar Saga (2020)/tvshow.nfo" <<NFO
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<tvshow><title>Plinkovar Saga</title><year>2020</year><plot>Série de test.</plot><uniqueid type="tvdb" default="true">800002</uniqueid></tvshow>
+NFO
+episode "$real" "Plinkovar Saga (2020)" 2 1 olive
+plinkofilm="$real/movies/Le Plinkofilm (2019) [1080p]"
+mkdir -p "$plinkofilm"
+video "$plinkofilm/Le Plinkofilm (2019) [1080p].mkv" 8 maroon
+cat > "$plinkofilm/Le Plinkofilm (2019) [1080p].nfo" <<NFO
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<movie><title>Le Plinkofilm (2019) (2019) [1080p]</title><year>2019</year></movie>
+NFO
+touch data/.media-v4
 echo "médias générés"

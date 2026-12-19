@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.9
+
+- You can choose when to update Bloom: untick *Install new versions of Bloom automatically* in *Bloom → This
+  server*, then update it from *Dashboard → Plugins* when you want. Jellyfin installs new versions of every plugin
+  on its own by default, with its *Update Plugins* task, and Bloom keeps it that way unless you untick it. (#50)
+
 ## 0.4.8
 
 - A show that you and a friend have, or that several friends have, shows once. It used to show once per server,

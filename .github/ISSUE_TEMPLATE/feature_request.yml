@@ -1,0 +1,31 @@
+name: Feature idea
+description: Suggest something Bloom could do, or do better.
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The situation and what's missing today. "When my friend adds a show, I'd like…"
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Bloom help?
+      description: The change you have in mind, if you have one.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?
+      description: A workaround, another plugin, a setting you tried…
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues.
+          required: true

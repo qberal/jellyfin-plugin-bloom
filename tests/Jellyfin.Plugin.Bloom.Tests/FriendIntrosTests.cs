@@ -115,7 +115,7 @@ public sealed class FriendIntrosTests : IDisposable
     [Fact]
     public async Task ReplacingOrRemovingOurIntroDropsItsItem()
     {
-        var admin = new AdminController(_store, null!, null!, null!, null!, null!, null!, null!, _paths, null!, null!, null!, null!, _library, null!, NullLogger<AdminController>.Instance)
+        var admin = new AdminController(_store, null!, null!, null!, null!, null!, null!, null!, _paths, null!, null!, null!, null!, null!, _library, null!, NullLogger<AdminController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -138,7 +138,7 @@ public sealed class FriendIntrosTests : IDisposable
     [Fact]
     public async Task AnIntroOfAnotherTypeReplacesTheOldFileAndItem()
     {
-        var admin = new AdminController(_store, null!, null!, null!, null!, null!, null!, null!, _paths, null!, null!, null!, null!, _library, null!, NullLogger<AdminController>.Instance)
+        var admin = new AdminController(_store, null!, null!, null!, null!, null!, null!, null!, _paths, null!, null!, null!, null!, null!, _library, null!, NullLogger<AdminController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

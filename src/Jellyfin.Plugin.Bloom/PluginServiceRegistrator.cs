@@ -65,6 +65,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<VersionLinker>();
         serviceCollection.AddSingleton<PeerWaker>();
         serviceCollection.AddHostedService<FederationNotifier>();
+        serviceCollection.AddSingleton<AutoUpdate>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<AutoUpdate>());
         serviceCollection.AddSingleton<IStartupFilter, WebInjectionStartupFilter>();
 
         serviceCollection.Configure<MvcOptions>(options =>

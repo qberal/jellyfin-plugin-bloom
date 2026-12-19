@@ -87,6 +87,12 @@ public sealed class FederationSettings
     /// the next request). Friends then never wake it on their own: they sync when it says it is up.
     /// </summary>
     public bool SleepsWhenIdle { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether Jellyfin installs new versions of Bloom on its own, with its
+    /// <i>Update Plugins</i> task, like every plugin by default. See <see cref="Services.AutoUpdate"/>.
+    /// </summary>
+    public bool AutoUpdate { get; set; } = true;
 }
 
 /// <summary>A friend server.</summary>

@@ -240,6 +240,13 @@
                             </label>
                             <div class="fieldDescription checkboxFieldDescription" data-i18n="sleepsHelp"></div>
                         </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="bloomAutoUpdate" type="checkbox" is="emby-checkbox" />
+                                <span data-i18n="autoUpdate"></span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription" data-i18n="autoUpdateHelp"></div>
+                        </div>
                         <button is="emby-button" type="submit" class="raised button-submit emby-button"><span data-i18n="save"></span></button>
                         <div class="bloom-msg"></div>
                     </div>
@@ -395,6 +402,8 @@
                     notifyHelp: 'Their server updates within minutes, without waiting for the scheduled sync (every 6 hours).',
                     sleeps: 'My server sleeps when nobody uses it',
                     sleepsHelp: 'For a server that a proxy stops when idle and starts again on the next visit. Friends then only wake it to play one of your movies, and sync with it whenever it wakes up.',
+                    autoUpdate: 'Install new versions of Bloom automatically',
+                    autoUpdateHelp: 'Jellyfin installs new versions of every plugin on its own, with its Update Plugins task. Untick to choose when to update Bloom, from Dashboard → Plugins.',
                     peerSleeps: 'Sleeps when idle: Bloom only wakes it to play a movie, and syncs whenever it wakes up.',
                     badge: 'Badge on friends\' posters',
                     badgeHelp: 'Drawn on their posters and episode images, so you see whose movie it is in every list and every app. Friend\'s colour: each friend keeps the same one. Film\'s colour: taken from the poster. Changing the style redraws their posters at the next sync.',
@@ -582,6 +591,8 @@
                     notifyHelp: 'Leur serveur se met à jour dans les minutes qui suivent, sans attendre la synchronisation planifiée (toutes les 6 h).',
                     sleeps: 'Mon serveur se met en veille quand personne ne l\'utilise',
                     sleepsHelp: 'Pour un serveur qu\'un proxy arrête quand il ne sert pas et relance à la visite suivante. Vos amis ne le réveilleront que pour regarder un de vos films, et se synchroniseront avec lui à chacun de ses réveils.',
+                    autoUpdate: 'Installer automatiquement les nouvelles versions de Bloom',
+                    autoUpdateHelp: 'Jellyfin installe lui-même les nouvelles versions de toutes ses extensions, avec sa tâche Mettre à jour les extensions. Décochez pour choisir quand mettre Bloom à jour, depuis Tableau de bord → Extensions.',
                     peerSleeps: 'Se met en veille : Bloom ne le réveille que pour regarder un film, et se synchronise à chacun de ses réveils.',
                     badge: 'Badge sur les affiches des amis',
                     badgeHelp: 'Dessiné sur leurs affiches et les images de leurs épisodes : on voit à qui est le film dans toutes les listes et sur toutes les applis. Couleur de l\'ami : chaque ami garde la sienne. Couleur du film : tirée de l\'affiche. Changer de style redessine leurs affiches à la synchronisation suivante.',
@@ -1000,6 +1011,7 @@
                 renderIntro(s.Intro);
                 $('#bloomVersions').checked = !!s.Settings.GroupVersions;
                 $('#bloomSleeps').checked = !!s.Settings.SleepsWhenIdle;
+                $('#bloomAutoUpdate').checked = s.Settings.AutoUpdate !== false;
                 renderArr();
                 if (s.Identity.SuggestedUrl && !s.Settings.PublicUrl) {
                     $('#bloomSuggested').textContent = s.Identity.SuggestedUrl;
@@ -1369,7 +1381,8 @@
                         PlayFriendIntros: $('#bloomFriendIntros').checked,
                         PlayOwnIntro: $('#bloomOwnIntro').checked,
                         GroupVersions: $('#bloomVersions').checked,
-                        SleepsWhenIdle: $('#bloomSleeps').checked
+                        SleepsWhenIdle: $('#bloomSleeps').checked,
+                        AutoUpdate: $('#bloomAutoUpdate').checked
                     });
                     message(msg, t('saved'), 'success');
                     await load();

@@ -44,6 +44,7 @@ public class AdminController : ControllerBase
     private readonly ArrSync _arr;
     private readonly LibrarySummary _summary;
     private readonly FriendAccess _access;
+    private readonly AutoUpdate _autoUpdate;
     private readonly IUserManager _userManager;
     private readonly ILibraryManager _libraryManager;
     private readonly IServerApplicationHost _appHost;
@@ -64,6 +65,7 @@ public class AdminController : ControllerBase
     /// <param name="arr">Radarr and Sonarr.</param>
     /// <param name="summary">What is ours and what comes from friends.</param>
     /// <param name="access">Keeps a friend's items away from the users who should not see them.</param>
+    /// <param name="autoUpdate">Whether Jellyfin updates Bloom on its own.</param>
     /// <param name="userManager">User manager.</param>
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="appHost">Application host.</param>
@@ -81,12 +83,14 @@ public class AdminController : ControllerBase
         ArrSync arr,
         LibrarySummary summary,
         FriendAccess access,
+        AutoUpdate autoUpdate,
         IUserManager userManager,
         ILibraryManager libraryManager,
         IServerApplicationHost appHost,
         ILogger<AdminController> logger)
     {
         _access = access;
+        _autoUpdate = autoUpdate;
         _userManager = userManager;
         _libraryManager = libraryManager;
         _arr = arr;
@@ -223,7 +227,13 @@ public class AdminController : ControllerBase
             s.Settings.SleepsWhenIdle = request.SleepsWhenIdle;
             s.Settings.PlayFriendIntros = request.PlayFriendIntros;
             s.Settings.PlayOwnIntro = request.PlayOwnIntro;
+            s.Settings.AutoUpdate = request.AutoUpdate;
         });
+
+        if (previous.AutoUpdate != request.AutoUpdate)
+        {
+            _autoUpdate.Apply(request.AutoUpdate);
+        }
 
         // These change what friends' libraries look like here: apply them now rather than in 6 hours.
         if (previous.GroupVersions != request.GroupVersions)

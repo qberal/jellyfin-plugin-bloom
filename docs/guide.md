@@ -169,6 +169,10 @@ typical 1080p file, 25–80 Mbit/s for 4K. If your device can't play the format,
 
 - Bloom speaks English and French. Its settings page follows the language you use Jellyfin in; what it writes on
   the server (scheduled task, tags, sync errors) follows the server's language.
+- **Updates.** Like every plugin, Bloom is updated by Jellyfin's *Update Plugins* task (at startup and once a day),
+  and the new version runs after the next restart. To choose when to update, untick *Install new versions of Bloom
+  automatically* in *Bloom → This server*, then install new versions from *Dashboard → Plugins*. Bloom keeps that
+  choice from one version to the next.
 - Movies and shows only, for now (no music or books). Folder rips (DVD/Blu-ray structure) aren't shared.
 - Shared items are **never re-shared**: if Bob is friends with Alice and Claire, Claire doesn't see Alice's movies.
 - If a friend is offline, their items stay visible but don't play. Nothing is removed while syncing fails.

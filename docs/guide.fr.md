@@ -176,6 +176,11 @@ c'est **votre** serveur qui transcode.
 
 - Bloom parle français et anglais. Sa page de réglages suit la langue dans laquelle vous utilisez Jellyfin ; ce
   qu'il écrit sur le serveur (tâche planifiée, tags, erreurs de synchronisation) suit la langue du serveur.
+- **Mises à jour.** Comme toute extension, Bloom est mis à jour par la tâche *Mettre à jour les extensions* de
+  Jellyfin (au démarrage puis une fois par jour), et la nouvelle version tourne après le redémarrage suivant. Pour
+  choisir quand le mettre à jour, décochez *Installer automatiquement les nouvelles versions de Bloom* dans
+  *Bloom → Ce serveur*, puis installez les nouvelles versions depuis *Tableau de bord → Extensions*. Bloom garde ce
+  choix d'une version à l'autre.
 - Films et séries uniquement pour l'instant (pas de musique ni de livres). Les rips en dossier (structure DVD ou
   Blu-ray) ne sont pas partagés.
 - Ce qui est partagé n'est **jamais repartagé** : si Bob est ami avec Alice et Claire, Claire ne voit pas les

@@ -1,0 +1,22 @@
+name: Question or setup help
+description: Not sure how to set something up, or whether something is expected?
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [guide](https://github.com/qberal/jellyfin-plugin-bloom/blob/main/docs/guide.md) covers the settings page, networking (reverse proxy, CGNAT, Tailscale) and Radarr/Sonarr. Have a look first, the answer may be there.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What you're trying to do and what you tried. If you paste a URL or logs, **hide tokens (`t=…`, `api_key=…`) and your domain names.**
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Bloom and Jellyfin versions
+      placeholder: "Bloom 0.4.8, Jellyfin 12.4.0, Docker"

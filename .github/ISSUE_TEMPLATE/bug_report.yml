@@ -1,0 +1,90 @@
+name: Bug report
+description: Something in Bloom doesn't work as it should.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time! Before you start, check the [guide](https://github.com/qberal/jellyfin-plugin-bloom/blob/main/docs/guide.md) and the [changelog](https://github.com/qberal/jellyfin-plugin-bloom/blob/main/CHANGELOG.md): it may already be fixed in a newer version.
+
+        **Security issue?** Don't open an issue: [report it privately](https://github.com/qberal/jellyfin-plugin-bloom/security/advisories/new).
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. On my server, …
+        2. On my friend's server, …
+        3. …
+
+  - type: input
+    id: bloom-version
+    attributes:
+      label: Bloom version
+      description: Dashboard → Plugins → Bloom.
+      placeholder: "0.4.8"
+    validations:
+      required: true
+
+  - type: input
+    id: jellyfin-version
+    attributes:
+      label: Jellyfin version
+      placeholder: "12.4.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is Jellyfin installed?
+      options:
+        - Docker
+        - Linux package
+        - Windows
+        - macOS
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: friend
+    attributes:
+      label: Your friend's server
+      description: If the problem involves a friend, their Bloom and Jellyfin versions, if you know them.
+      placeholder: "Bloom 0.4.7, Jellyfin 12.4.0"
+
+  - type: input
+    id: client
+    attributes:
+      label: App used to watch
+      description: If it's about playback, posters or the library.
+      placeholder: "Jellyfin Web in Firefox, Infuse on Apple TV, Findroid…"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Dashboard → Logs, the lines that mention Bloom around the time of the problem.
+        **Hide tokens (`t=…`, `api_key=…`, `Token="…"`) and your domain names before pasting.**
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: I removed tokens and domain names from what I pasted.
+          required: true

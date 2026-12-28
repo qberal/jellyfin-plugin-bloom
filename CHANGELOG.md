@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.10
+
+- You can choose the audio and subtitle track of a friend's movie or episode before playing it for the first time.
+  Until now, Jellyfin only knew the tracks once someone had played it. Movies and episodes already imported get
+  their tracks at the next sync. Your friend has to update Bloom too, since their server sends them. (#54)
+- A friend's subtitle file chosen before the first playback no longer starts another track.
+
 ## 0.4.9
 
 - You can choose when to update Bloom: untick *Install new versions of Bloom automatically* in *Bloom → This

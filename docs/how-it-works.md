@@ -36,6 +36,11 @@ English · [Français](how-it-works.fr.md) · [Back to the README](../README.md)
    movie and your server only, for 30 to 60 days: each sync brings fresh ones). Depending on the device, the
    player reads straight from the friend, or your server relays and transcodes.
 
+Jellyfin only looks inside a `.strm` when someone plays it. Until then, Bloom gives it what the friend's catalog says
+of the file: resolution, codec, HDR, audio and subtitle tracks (kept in the `.nfo`). Tracks get the number Jellyfin
+will give them when it reads the file (the subtitle files next to the `.strm` first, then the streams of the file),
+because apps ask for a track by its number.
+
 After each library scan, Bloom groups the copies of the same movie or episode (matched by TMDB, IMDb or TVDB
 id, then compared by file size) using Jellyfin's own versions feature. A show spread across several folders (yours
 and a friend's, or two friends') is merged by Jellyfin itself: Bloom ticks *Automatically merge series that are

@@ -200,6 +200,9 @@ c'est **votre** serveur qui transcode.
   que vos propres films ou séries dans une bibliothèque, ouvrez *Filtres → Serveur* et cochez **Ce serveur** ou les
   amis souhaités (dans les autres applications, *Filtres → Tags* propose **Bloom · Ce serveur** et le tag de chaque
   ami).
+- **Audio et sous-titres.** Vous choisissez la piste audio et les sous-titres d'un film ou d'un épisode d'un ami
+  avant même la première lecture, comme pour les vôtres. Il faut que l'ami ait une version de Bloom qui les envoie :
+  d'ici là, ses pistes apparaissent après la première lecture.
 - **Jellyseerr** (Seerr) affiche les films et épisodes de vos amis comme disponibles : personne ne les redemande.
   Bloom donne à Jellyfin la résolution, le codec et le HDR de leurs copies dès la synchro, sans attendre une
   première lecture. Si un ami arrive dans une bibliothèque séparée, cochez-la dans les réglages Jellyfin de

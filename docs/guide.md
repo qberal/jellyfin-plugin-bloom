@@ -187,6 +187,9 @@ typical 1080p file, 25–80 Mbit/s for 4K. If your device can't play the format,
   comes from each friend, and what only they have. In a movie or show library, open *Filter → Server* and choose
   **This server** or one or more friends (in other apps, *Filter → Tags* offers **Bloom · This server** and each
   friend's tag).
+- **Audio and subtitles.** You can choose the audio and subtitle track of a friend's movie or episode before
+  playing it for the first time, as with your own. The friend needs a version of Bloom that sends them: until they
+  update, their tracks show up after the first playback.
 - **Jellyseerr** (Seerr) shows your friends' movies and episodes as available, so nobody requests them again.
   Bloom tells Jellyfin the resolution, codec and HDR of their copies at sync, without waiting for a first
   playback. If a friend goes to a separate library, enable it in Jellyseerr's Jellyfin settings.

@@ -38,6 +38,11 @@
    votre serveur seulement, pendant 30 à 60 jours : chaque synchronisation en apporte de nouveaux). Selon
    l'appareil, le lecteur lit directement chez l'ami, ou votre serveur relaie et transcode.
 
+Jellyfin ne regarde ce que contient un `.strm` qu'au moment de le lire. D'ici là, Bloom lui donne ce que le catalogue
+de l'ami dit du fichier : résolution, codec, HDR, pistes audio et sous-titres (gardés dans le `.nfo`). Chaque piste
+reçoit le numéro que Jellyfin lui donnera en lisant le fichier (d'abord les sous-titres à côté du `.strm`, puis les
+pistes du fichier), car les applications demandent une piste par son numéro.
+
 Après chaque analyse de bibliothèque, Bloom regroupe les copies d'un même film ou épisode (reconnues par
 identifiant TMDB, IMDb ou TVDB, puis comparées par taille de fichier) avec la fonction « versions » de Jellyfin.
 Une série répartie dans plusieurs dossiers (le vôtre et celui d'un ami, ou ceux de deux amis) est fusionnée par

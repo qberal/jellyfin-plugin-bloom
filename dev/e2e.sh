@@ -24,7 +24,7 @@ for d in radarr/config radarr/movies sonarr/config sonarr/tv; do
   mkdir -p "data/$d"
   find "data/$d" -mindepth 1 -delete
 done
-if [ ! -f data/.media-v4 ]; then
+if [ ! -f data/.media-v5 ]; then
   docker run --rm -v "$PWD":/work -w /work --entrypoint /bin/bash -e FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg jellyfin/jellyfin:12.4 ./make-media.sh
 fi
 for s in alice bob; do

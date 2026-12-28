@@ -676,6 +676,19 @@ def main():
     friend_eps = [i for i in items("bob", "Episode") if "/bloom/" in (i.get("Path") or "")]
     check(len(friend_eps) == 2 and all(video_of(e) and video_of(e)[:2] == (640, 360) for e in friend_eps), "… comme ses épisodes")
 
+    print("== Les pistes audio et sous-titres d'Alice se choisissent avant la première lecture")
+    def tracks_of(item, source=None):
+        source = source or (item.get("MediaSources") or [{}])[0]
+        return [(s["Index"], s["Type"], s.get("Codec"), s.get("Language"), s.get("DisplayTitle"), s.get("IsDefault"), s.get("IsForced"),
+                 s.get("IsHearingImpaired"), s.get("IsExternal")) for s in source.get("MediaStreams", []) if s["Type"] in ("Audio", "Subtitle")]
+    unplayed = {"Movie": tracks_of(grand), "Episode": tracks_of(next(e for e in friend_eps if e["IndexNumber"] == 2 and e["ParentIndexNumber"] == 1))}
+    for kind, tracks in unplayed.items():
+        print(f"     {kind} :", [t[:2] + (t[4],) for t in tracks])
+    check([t[1:4:2] for t in unplayed["Movie"]] == [("Subtitle", "fra"), ("Audio", "eng"), ("Audio", "fra"), ("Subtitle", "fra"), ("Subtitle", "eng")],
+          "le film d'Alice a ses deux pistes audio et ses sous-titres chez Bob, sans avoir été lu")
+    check(unplayed["Movie"] == tracks_of(alice_grand), "… les mêmes que chez Alice")
+    check([t[0] for t in unplayed["Episode"]] == [0, 2, 3, 4], "… et celles de son épisode, dont l'audio passe avant la vidéo dans le fichier")
+
     print("== Ce qui est à Bob et ce qui vient d'Alice (le tableau de bord de Jellyfin additionne tout)")
     _, counts = api("bob", "GET", f"/Items/Counts?userId={SERVERS['bob']['user']}")
     _, summary = api("bob", "GET", "/Bloom/Admin/Library")
@@ -853,8 +866,13 @@ def main():
     posters = glob.glob("data/bob/config/data/bloom/media/*/*/Le Grand Test (2020)*/poster.jpg")
     badged = open(posters[0], "rb").read() if len(posters) == 1 else b""
     check(badged[:2] == b"\xff\xd8" and badged != original_poster, "l'affiche porte le nom d'Alice (badge)")
+    before = {"Movie": movie, "Episode": next(e for e in items("bob", "Episode") if "/bloom/" in (e.get("Path") or "") and (e["ParentIndexNumber"], e["IndexNumber"]) == (1, 2))}
+    check(all(tracks_of(before[kind]) == tracks for kind, tracks in unplayed.items()), "les pistes d'Alice n'ont pas bougé depuis (d'autres analyses sont passées)")
     code, playback = api("bob", "POST", f"/Items/{movie['Id']}/PlaybackInfo?userId={SERVERS['bob']['user']}", {})
     source = playback["MediaSources"][0]
+    check(source["MediaStreams"][1].get("TimeBase") and tracks_of(movie, source) == unplayed["Movie"], "à la lecture, Jellyfin analyse le fichier et chaque piste garde son numéro et son nom")
+    _, played = api("bob", "POST", f"/Items/{before['Episode']['Id']}/PlaybackInfo?userId={SERVERS['bob']['user']}", {})
+    check(tracks_of(before["Episode"], played["MediaSources"][0]) == unplayed["Episode"], "… pareil pour l'épisode")
     print("     source :", source["Path"][:90] + "…")
     check(source["Path"].startswith(SERVERS["alice"]["internal"] + "/Bloom/Peer/Stream/"), "la source pointe vers le serveur d'Alice")
     kinds = sorted({s["Type"] for s in source["MediaStreams"]})

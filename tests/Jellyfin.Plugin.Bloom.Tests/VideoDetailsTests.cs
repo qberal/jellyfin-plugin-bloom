@@ -23,6 +23,8 @@ public sealed class VideoDetailsTests
         VideoCodec = codec
     };
 
+    private static VideoDetails? Parse(string nfo) => FriendStreams.Parse(nfo)?.Video;
+
     public static TheoryData<VideoRangeType> Ranges()
     {
         var data = new TheoryData<VideoRangeType>();
@@ -54,7 +56,7 @@ public sealed class VideoDetailsTests
     {
         var nfo = NfoBuilder.Movie(Item("Movie", 3840, 1608, range.ToString(), "HEVC"), "Alice");
 
-        Assert.Equal(new VideoDetails("hevc", 3840, 1608, range), VideoDetails.Parse(nfo));
+        Assert.Equal(new VideoDetails("hevc", 3840, 1608, range), Parse(nfo));
     }
 
     [Fact]
@@ -80,7 +82,7 @@ public sealed class VideoDetailsTests
     {
         var nfo = NfoBuilder.Episode(Item("Episode", 1280, 720, "SDR", "h264"), "Show");
 
-        Assert.Equal(new VideoDetails("h264", 1280, 720, VideoRangeType.SDR), VideoDetails.Parse(nfo));
+        Assert.Equal(new VideoDetails("h264", 1280, 720, VideoRangeType.SDR), Parse(nfo));
     }
 
     [Fact]
@@ -91,7 +93,7 @@ public sealed class VideoDetailsTests
         {
             var nfo = NfoBuilder.Movie(item, "Alice");
             Assert.Null(XDocument.Parse(nfo).Root!.Element("fileinfo"));
-            Assert.Null(VideoDetails.Parse(nfo));
+            Assert.Null(Parse(nfo));
         }
     }
 
@@ -109,17 +111,17 @@ public sealed class VideoDetailsTests
     [Fact]
     public void ReadingIsRobust()
     {
-        Assert.Null(VideoDetails.Parse("not xml"));
-        Assert.Null(VideoDetails.Parse("<movie><title>x</title></movie>"));
-        Assert.Null(VideoDetails.Parse("<movie><fileinfo><streamdetails><video><width>abc</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
-        Assert.Null(VideoDetails.Parse("<movie><fileinfo><streamdetails><video><width>-1920</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
-        Assert.Null(VideoDetails.Parse("<movie><fileinfo><streamdetails><video><width>99999999</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
+        Assert.Null(Parse("not xml"));
+        Assert.Null(Parse("<movie><title>x</title></movie>"));
+        Assert.Null(Parse("<movie><fileinfo><streamdetails><video><width>abc</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
+        Assert.Null(Parse("<movie><fileinfo><streamdetails><video><width>-1920</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
+        Assert.Null(Parse("<movie><fileinfo><streamdetails><video><width>99999999</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
 
         // No DTD, so no entity tricks.
-        Assert.Null(VideoDetails.Parse("<!DOCTYPE movie [<!ENTITY w \"1920\">]><movie><fileinfo><streamdetails><video><width>&w;</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
+        Assert.Null(Parse("<!DOCTYPE movie [<!ENTITY w \"1920\">]><movie><fileinfo><streamdetails><video><width>&w;</width><height>1080</height></video></streamdetails></fileinfo></movie>"));
 
         // An .nfo written by Kodi or another tool: no exact range, Kodi's HDR type is used.
-        var kodi = VideoDetails.Parse("<movie><fileinfo><streamdetails><video><codec>hevc</codec><width> 3840 </width><height>2160</height><hdrtype>dolbyvision</hdrtype></video></streamdetails></fileinfo></movie>");
+        var kodi = Parse("<movie><fileinfo><streamdetails><video><codec>hevc</codec><width> 3840 </width><height>2160</height><hdrtype>dolbyvision</hdrtype></video></streamdetails></fileinfo></movie>");
         Assert.Equal(new VideoDetails("hevc", 3840, 2160, VideoRangeType.DOVI), kodi);
     }
 }

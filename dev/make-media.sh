@@ -38,14 +38,30 @@ show() { # root show year tvdb color
 NFO
 }
 
+tracks() { # file [audio-first] : ajoute au fichier une piste audio française et deux pistes de sous-titres
+  local tmp="${1%.mkv}.tmp.mkv" srt; srt=$(mktemp -d)
+  printf '1\n00:00:01,000 --> 00:00:03,000\nForcé\n' > "$srt/forced.srt"
+  printf '1\n00:00:01,000 --> 00:00:03,000\n[music] Hello\n' > "$srt/sdh.srt"
+  local order=(-map 0:v -map 0:a -map 1:a)
+  if [ "${2:-}" = audio-first ]; then order=(-map 0:a -map 0:v -map 1:a); fi
+  "$FF" -loglevel error -y -i "$1" -f lavfi -i "sine=frequency=880:duration=6" -i "$srt/forced.srt" -i "$srt/sdh.srt" \
+    "${order[@]}" -map 2 -map 3 -c:v copy -c:a:0 copy -c:a:1 ac3 -ac:a:1 6 -c:s srt \
+    -metadata:s:a:0 language=eng -metadata:s:a:0 title="Original" -metadata:s:a:1 language=fre -metadata:s:a:1 title="VF <5.1> & co" \
+    -metadata:s:s:0 language=fre -metadata:s:s:1 language=eng -metadata:s:s:1 title="English SDH" \
+    -disposition:a:0 default -disposition:a:1 0 -disposition:s:0 forced -disposition:s:1 hearing_impaired "$tmp"
+  mv "$tmp" "$1"; rm -r "$srt"
+}
+
 rm -rf data/alice/media data/bob/media
 # Alice : trois films et une série de 3 épisodes.
 movie data/alice/media "Le Grand Test" 2020 900001 red
+tracks "data/alice/media/movies/Le Grand Test (2020)/Le Grand Test (2020).mkv"
 movie data/alice/media "Film en Commun" 2019 900003 green
 movie data/alice/media "Deux Versions" 2017 900004 orange 1280x720
 show data/alice/media "Série de Test" 2021 800001 purple
 episode data/alice/media "Série de Test" 1 1 purple
 episode data/alice/media "Série de Test" 1 2 purple
+tracks "data/alice/media/shows/Série de Test/Season 01/Série de Test S01E02.mkv" audio-first
 episode data/alice/media "Série de Test" 1 3 purple 1280x720
 episode data/alice/media "Série de Test" 2 1 purple
 # Bob : son propre film, exactement le même fichier « Film en Commun » (jamais importé : on garde le sien),
@@ -81,5 +97,5 @@ cat > "$plinkofilm/Le Plinkofilm (2019) [1080p].nfo" <<NFO
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <movie><title>Le Plinkofilm (2019) (2019) [1080p]</title><year>2019</year></movie>
 NFO
-touch data/.media-v4
+touch data/.media-v5
 echo "médias générés"

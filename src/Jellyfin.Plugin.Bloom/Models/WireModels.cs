@@ -239,6 +239,56 @@ public sealed class CatalogSubtitle
     public bool HearingImpaired { get; set; }
 }
 
+/// <summary>An audio or subtitle track inside the video file of an item.</summary>
+public sealed class CatalogTrack
+{
+    /// <summary>Gets or sets the type: Audio or Subtitle.</summary>
+    public string Type { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the position among the streams of the file (external files don't count).</summary>
+    public int Index { get; set; }
+
+    /// <summary>Gets or sets the codec (eac3, subrip...).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Codec { get; set; }
+
+    /// <summary>Gets or sets the codec profile ("DTS-HD MA"...).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Profile { get; set; }
+
+    /// <summary>Gets or sets the language (ISO 639-2).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Language { get; set; }
+
+    /// <summary>Gets or sets the title of the track.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; set; }
+
+    /// <summary>Gets or sets the number of audio channels.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Channels { get; set; }
+
+    /// <summary>Gets or sets the audio channel layout ("5.1", "stereo"...).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Layout { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether this is a default track.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Default { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the track is forced.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Forced { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether it is for the hearing impaired.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HearingImpaired { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether it is in the original language.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Original { get; set; }
+}
+
 /// <summary>A movie, series, season or episode.</summary>
 public sealed class CatalogItem
 {
@@ -334,6 +384,14 @@ public sealed class CatalogItem
 
     /// <summary>Gets or sets the video codec (hevc, h264, av1...).</summary>
     public string? VideoCodec { get; set; }
+
+    /// <summary>Gets or sets the position of the video among the streams of the file (older friends don't send it).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? VideoIndex { get; set; }
+
+    /// <summary>Gets or sets the audio and subtitle tracks inside the file (older friends don't send them).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CatalogTrack>? Tracks { get; set; }
 
     /// <summary>Gets or sets the external subtitles.</summary>
     public List<CatalogSubtitle> Subtitles { get; set; } = [];

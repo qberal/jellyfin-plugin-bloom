@@ -508,7 +508,10 @@ public sealed class CatalogService
         ci.Height = videoStream?.Height;
         ci.VideoRange = videoStream is null ? null : videoStream.VideoRangeType.ToString();
         ci.VideoCodec = videoStream?.Codec;
-        foreach (var stream in video.GetMediaStreams())
+        var streams = video.GetMediaStreams();
+        ci.VideoIndex = videoStream is null ? null : TrackDetails.IndexInFile(streams, videoStream);
+        ci.Tracks = TrackDetails.Export(streams);
+        foreach (var stream in streams)
         {
             if (stream.Type != MediaStreamType.Subtitle || !stream.IsExternal || string.IsNullOrEmpty(stream.Path))
             {

@@ -30,6 +30,9 @@ public sealed record VideoDetails(string? Codec, int Width, int Height, VideoRan
     private const string Pq = "smpte2084";
     private const string Hlg = "arib-std-b67";
 
+    /// <summary>Gets the position of the video among the streams of the file.</summary>
+    public int Index { get; init; }
+
     /// <summary>
     /// Reads the video details of a friend's catalog item.
     /// </summary>
@@ -43,17 +46,15 @@ public sealed record VideoDetails(string? Codec, int Width, int Height, VideoRan
         }
 
         var range = Enum.TryParse<VideoRangeType>(item.VideoRange, true, out var parsed) && Enum.IsDefined(parsed) ? parsed : VideoRangeType.SDR;
-        return new VideoDetails(CleanCodec(item.VideoCodec), item.Width.Value, item.Height.Value, range);
+        return new VideoDetails(CleanCodec(item.VideoCodec), item.Width.Value, item.Height.Value, range) { Index = CleanIndex(item.VideoIndex) };
     }
 
     /// <summary>
-    /// Writes the details as Kodi's <c>fileinfo/streamdetails/video</c>, plus Jellyfin's exact range.
+    /// Writes the details as Kodi's <c>video</c>, plus Jellyfin's exact range and the position in the file.
     /// </summary>
-    /// <param name="w">Writer, inside the root element of the .nfo.</param>
+    /// <param name="w">Writer, inside <c>fileinfo/streamdetails</c>.</param>
     public void Write(XmlWriter w)
     {
-        w.WriteStartElement("fileinfo");
-        w.WriteStartElement("streamdetails");
         w.WriteStartElement("video");
         if (Codec is not null)
         {
@@ -72,29 +73,21 @@ public sealed record VideoDetails(string? Codec, int Width, int Height, VideoRan
             w.WriteElementString("videorangetype", Range.ToString());
         }
 
-        w.WriteEndElement();
-        w.WriteEndElement();
+        if (Index > 0)
+        {
+            w.WriteElementString("index", Index.ToString(CultureInfo.InvariantCulture));
+        }
+
         w.WriteEndElement();
     }
 
     /// <summary>
-    /// Reads the details back from an .nfo written by <see cref="Write"/>.
+    /// Reads the details back from what <see cref="Write"/> wrote.
     /// </summary>
-    /// <param name="nfo">Content of the .nfo.</param>
-    /// <returns>The details, or null when there are none (or the file is not valid).</returns>
-    public static VideoDetails? Parse(string nfo)
+    /// <param name="video">The <c>video</c> element.</param>
+    /// <returns>The details, or null when there are none.</returns>
+    public static VideoDetails? Parse(XElement? video)
     {
-        XElement? video;
-        try
-        {
-            using var reader = XmlReader.Create(new StringReader(nfo), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            video = XDocument.Load(reader).Root?.Element("fileinfo")?.Element("streamdetails")?.Element("video");
-        }
-        catch (XmlException)
-        {
-            return null;
-        }
-
         if (video is null
             || !int.TryParse(video.Element("width")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var width)
             || !int.TryParse(video.Element("height")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var height)
@@ -112,19 +105,22 @@ public sealed record VideoDetails(string? Codec, int Width, int Height, VideoRan
                 "dolbyvision" => VideoRangeType.DOVI,
                 _ => VideoRangeType.SDR
             };
-        return new VideoDetails(CleanCodec(video.Element("codec")?.Value), width, height, range);
+        return new VideoDetails(CleanCodec(video.Element("codec")?.Value), width, height, range)
+        {
+            Index = CleanIndex(int.TryParse(video.Element("index")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) ? index : null)
+        };
     }
 
     /// <summary>
     /// Builds the video stream Jellyfin would have found by probing the friend's file.
     /// </summary>
-    /// <returns>The stream (index 0).</returns>
+    /// <returns>The stream, numbered as in the file.</returns>
     public MediaStream ToStream()
     {
         var stream = new MediaStream
         {
             Type = MediaStreamType.Video,
-            Index = 0,
+            Index = Index,
             Codec = Codec,
             Width = Width,
             Height = Height,
@@ -205,7 +201,9 @@ public sealed record VideoDetails(string? Codec, int Width, int Height, VideoRan
         _ => "dolbyvision"
     };
 
-    private static string? CleanCodec(string? codec)
+    private static int CleanIndex(int? index) => index is >= 0 and <= TrackDetails.MaxIndex ? index.Value : 0;
+
+    internal static string? CleanCodec(string? codec)
     {
         var clean = new string((codec ?? string.Empty).Trim().ToLowerInvariant().Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.').Take(32).ToArray());
         return clean.Length == 0 ? null : clean;
@@ -213,9 +211,10 @@ public sealed record VideoDetails(string? Codec, int Width, int Height, VideoRan
 }
 
 /// <summary>
-/// Jellyfin only learns what a .strm holds (size, codec, HDR) the first time someone plays it. Until then, apps show
-/// nothing, and Jellyseerr does not count the movie as available. After each scan, this tells Jellyfin what the
-/// friend's catalog said, from the .nfo Bloom wrote. Playing it later replaces this with what Jellyfin probes.
+/// Jellyfin only learns what a .strm holds (size, codec, HDR, audio and subtitle tracks) the first time someone plays
+/// it. Until then, apps show nothing, nobody can choose a track, and Jellyseerr does not count the movie as available.
+/// After each scan, this tells Jellyfin what the friend's catalog said, from the .nfo Bloom wrote. Playing it later
+/// replaces this with what Jellyfin probes.
 /// </summary>
 public sealed class FriendVideoInfo
 {
@@ -240,7 +239,7 @@ public sealed class FriendVideoInfo
     }
 
     /// <summary>
-    /// Gives every friend's movie and episode that Jellyfin knows nothing about the video of the friend's copy.
+    /// Gives every friend's movie and episode that Jellyfin has not probed yet the streams of the friend's copy.
     /// Must not run while other code edits the same items (see <see cref="VersionLinker"/>).
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -262,9 +261,7 @@ public sealed class FriendVideoInfo
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Probed (played once) or already filled: Jellyfin knows its size.
-            if (light.Width > 0
-                || light.Path is not string path
+            if (light.Path is not string path
                 || !_catalog.IsFederatedPath(path)
                 || !path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase))
             {
@@ -281,19 +278,19 @@ public sealed class FriendVideoInfo
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // One broken item must not stop the others (nor the scan's other tasks).
-                _logger.LogDebug(ex, "Bloom: could not give Jellyfin the video details of {Path}", path);
+                _logger.LogDebug(ex, "Bloom: could not give Jellyfin the streams of {Path}", path);
                 failed++;
             }
         }
 
         if (updated > 0)
         {
-            _logger.LogInformation("Bloom: video details of {Count} friends' items given to Jellyfin", updated);
+            _logger.LogInformation("Bloom: video, audio and subtitle details of {Count} friends' items given to Jellyfin", updated);
         }
 
         if (failed > 0)
         {
-            _logger.LogWarning("Bloom: could not give Jellyfin the video details of {Count} friends' items", failed);
+            _logger.LogWarning("Bloom: could not give Jellyfin the video, audio and subtitle details of {Count} friends' items", failed);
         }
 
         return updated;
@@ -301,8 +298,33 @@ public sealed class FriendVideoInfo
 
     private async Task<bool> FillOneAsync(Video light, string path, CancellationToken cancellationToken)
     {
+        var existing = _mediaStreams.GetMediaStreams(new MediaStreamQuery { ItemId = light.Id });
+        var known = existing.FirstOrDefault(s => s.Type == MediaStreamType.Video);
+        if (known is not null && FriendStreams.IsProbed(known))
+        {
+            // Played once, Jellyfin has its own streams: only make sure the item carries its size.
+            if (light.Width > 0 || known.Width is not > 0 || _libraryManager.GetItemById(light.Id) is not Video probed)
+            {
+                return false;
+            }
+
+            probed.Width = known.Width.Value;
+            probed.Height = known.Height ?? 0;
+            await probed.UpdateToRepositoryAsync(ItemUpdateType.MetadataImport, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
         var nfo = Path.ChangeExtension(path, ".nfo");
-        if (!File.Exists(nfo) || VideoDetails.Parse(await File.ReadAllTextAsync(nfo, cancellationToken).ConfigureAwait(false)) is not VideoDetails details)
+        if (!File.Exists(nfo) || FriendStreams.Parse(await File.ReadAllTextAsync(nfo, cancellationToken).ConfigureAwait(false)) is not FriendStreams details)
+        {
+            return false;
+        }
+
+        // Checked at every scan, not only once: the friend's file may have changed, and Jellyfin numbers the streams
+        // again when it refreshes the item.
+        var before = FriendStreams.Describe(existing);
+        var streams = details.ToStreams(existing, _libraryManager.GetLibraryOptions(light).AllowEmbeddedSubtitles);
+        if (light.Width == details.Video.Width && light.Height == details.Video.Height && before.SequenceEqual(FriendStreams.Describe(streams)))
         {
             return false;
         }
@@ -313,35 +335,11 @@ public sealed class FriendVideoInfo
             return false;
         }
 
-        var existing = _mediaStreams.GetMediaStreams(new MediaStreamQuery { ItemId = video.Id });
-        if (existing.FirstOrDefault(s => s.Type == MediaStreamType.Video) is MediaStream known)
-        {
-            // Jellyfin has its own (probed) stream: only make sure the item carries its size.
-            if (known.Width is not > 0 || video.Width > 0)
-            {
-                return false;
-            }
-
-            video.Width = known.Width.Value;
-            video.Height = known.Height ?? 0;
-        }
-        else
-        {
-            // Our video stream first, then what Jellyfin found next to the .strm (the friend's subtitle files),
-            // numbered the way Jellyfin numbers them.
-            var streams = new List<MediaStream> { details.ToStream() };
-            streams.AddRange(existing);
-            for (var i = 0; i < streams.Count; i++)
-            {
-                streams[i].Index = i;
-            }
-
-            _mediaStreams.SaveMediaStreams(video.Id, streams, cancellationToken);
-            video.Width = details.Width;
-            video.Height = details.Height;
-            video.DefaultVideoStreamIndex = 0;
-        }
-
+        _mediaStreams.SaveMediaStreams(video.Id, streams, cancellationToken);
+        video.Width = details.Video.Width;
+        video.Height = details.Video.Height;
+        video.DefaultVideoStreamIndex = streams.First(s => s.Type == MediaStreamType.Video).Index;
+        video.HasSubtitles = streams.Any(s => s.Type == MediaStreamType.Subtitle);
         await video.UpdateToRepositoryAsync(ItemUpdateType.MetadataImport, cancellationToken).ConfigureAwait(false);
         return true;
     }

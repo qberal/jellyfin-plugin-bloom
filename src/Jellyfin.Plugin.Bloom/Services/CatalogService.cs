@@ -360,32 +360,34 @@ public sealed class CatalogService
                 : [BaseItemKind.Series, BaseItemKind.Season, BaseItemKind.Episode],
             Recursive = true,
             IsVirtualItem = false,
-            DtoOptions = new DtoOptions(true)
+
+            // Nobody's play state is exported, and it is a row per item and per user.
+            DtoOptions = new DtoOptions(true) { EnableUserData = false }
         };
 
         var items = _libraryManager.GetItemList(query, [folder]);
         var entries = new List<CatalogEntry>(items.Count);
         var seriesIds = new HashSet<Guid>(items.OfType<Series>().Where(s => !IsFederatedPath(s.Path)).Select(s => s.Id));
 
-        foreach (var item in items)
+        // By blocks: one query reads the people of a whole block, and only that block's are in memory.
+        foreach (var block in items.Where(item => !IsFederatedPath(item.Path) && !item.IsShortcut).Chunk(500))
         {
-            if (IsFederatedPath(item.Path) || item.IsShortcut)
+            var people = ReadPeople(block);
+            foreach (var item in block)
             {
-                continue;
-            }
+                var entry = item switch
+                {
+                    Movie movie => ToEntry(movie, "Movie", people),
+                    Series series => ToEntry(series, "Series", people),
+                    Season season when seriesIds.Contains(season.SeriesId) => ToEntry(season, "Season", people),
+                    Episode episode when seriesIds.Contains(episode.SeriesId) => ToEntry(episode, "Episode", people),
+                    _ => null
+                };
 
-            var entry = item switch
-            {
-                Movie movie => ToEntry(movie, "Movie"),
-                Series series => ToEntry(series, "Series"),
-                Season season when seriesIds.Contains(season.SeriesId) => ToEntry(season, "Season"),
-                Episode episode when seriesIds.Contains(episode.SeriesId) => ToEntry(episode, "Episode"),
-                _ => null
-            };
-
-            if (entry is not null)
-            {
-                entries.Add(entry);
+                if (entry is not null)
+                {
+                    entries.Add(entry);
+                }
             }
         }
 
@@ -413,7 +415,7 @@ public sealed class CatalogService
         _ => 2
     };
 
-    private CatalogEntry ToEntry(BaseItem item, string type)
+    private CatalogEntry ToEntry(BaseItem item, string type, IReadOnlyDictionary<Guid, IReadOnlyList<PersonInfo>>? people)
     {
         var ci = new CatalogItem
         {
@@ -459,7 +461,7 @@ public sealed class CatalogService
         {
             case Series series:
                 ci.Status = series.Status?.ToString();
-                AddPeople(ci, item, 25);
+                AddPeople(ci, item, people, 25);
                 break;
             case Season season:
                 ci.SeriesId = season.SeriesId.ToString("N");
@@ -473,7 +475,7 @@ public sealed class CatalogService
                 playable = AddVideoInfo(ci, episode);
                 break;
             case Movie movie:
-                AddPeople(ci, item, 25);
+                AddPeople(ci, item, people, 25);
                 playable = AddVideoInfo(ci, movie);
                 break;
         }
@@ -481,7 +483,7 @@ public sealed class CatalogService
         return new CatalogEntry(item.Id, ci, playable);
     }
 
-    private bool AddVideoInfo(CatalogItem ci, Video video)
+    internal static bool AddVideoInfo(CatalogItem ci, Video video)
     {
         // Only single-file videos can be streamed over plain HTTP (no DVD/Blu-ray folder rips).
         if (video.VideoType != VideoType.VideoFile || !video.IsFileProtocol || string.IsNullOrEmpty(video.Path))
@@ -503,12 +505,13 @@ public sealed class CatalogService
             }
         }
 
-        var videoStream = video.GetDefaultVideoStream();
+        // Same stream as video.GetDefaultVideoStream(), without asking the database twice.
+        var streams = video.GetMediaStreams();
+        var videoStream = video.DefaultVideoStreamIndex is int index ? streams.FirstOrDefault(s => s.Index == index) : null;
         ci.Width = videoStream?.Width;
         ci.Height = videoStream?.Height;
         ci.VideoRange = videoStream is null ? null : videoStream.VideoRangeType.ToString();
         ci.VideoCodec = videoStream?.Codec;
-        var streams = video.GetMediaStreams();
         ci.VideoIndex = videoStream is null ? null : TrackDetails.IndexInFile(streams, videoStream);
         ci.Tracks = TrackDetails.Export(streams);
         foreach (var stream in streams)
@@ -537,11 +540,30 @@ public sealed class CatalogService
         return true;
     }
 
-    private void AddPeople(CatalogItem ci, BaseItem item, int max)
+    // The people of the movies and series among these items, in one query: an item with nobody is missing.
+    // Null when they cannot be read together: each item is then asked on its own.
+    private IReadOnlyDictionary<Guid, IReadOnlyList<PersonInfo>>? ReadPeople(IEnumerable<BaseItem> items)
+    {
+        var ids = items.Where(item => item is Movie or Series).Select(item => item.Id).ToArray();
+        try
+        {
+            return ids.Length == 0 ? null : _libraryManager.GetPeopleByItems(ids);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            _logger.LogDebug(ex, "Bloom: people of {Count} items not read together", ids.Length);
+            return null;
+        }
+    }
+
+    private void AddPeople(CatalogItem ci, BaseItem item, IReadOnlyDictionary<Guid, IReadOnlyList<PersonInfo>>? people, int max)
     {
         try
         {
-            foreach (var person in _libraryManager.GetPeople(item).Take(max))
+            // Someone with several roles comes back once per role, in the order of the credits: GetPeople puts those roles together.
+            var credits = people is null ? _libraryManager.GetPeople(item)
+                : people.TryGetValue(item.Id, out var known) ? known.GroupBy(person => person.Id).SelectMany(roles => roles) : [];
+            foreach (var person in credits.Take(max))
             {
                 if (!string.IsNullOrWhiteSpace(person.Name))
                 {

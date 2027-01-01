@@ -12,6 +12,7 @@
     const CACHE_TTL_MS = 15000;
     const cache = new Map();
     const inflight = new Map();
+    const prefetched = new Set();
     let lastToken = null;
     let isExpanded = false;
     let reconciling = false;
@@ -108,14 +109,20 @@
         return (parentId || '') + '|' + types;
     }
 
-    function loadSources(parentId, itemType) {
+    // What was read for one user is never shown to the next one.
+    function checkUser() {
         const token = getAccessToken();
         if (token !== lastToken) {
             lastToken = token;
             cache.clear();
             inflight.clear();
+            prefetched.clear();
         }
+        return token;
+    }
 
+    function loadSources(parentId, itemType) {
+        const token = checkUser();
         const key = queryKey(parentId, itemType);
         const entry = cache.get(key);
         if (entry && Date.now() - entry.at < CACHE_TTL_MS) {
@@ -143,7 +150,7 @@
             .then(res => (res.ok ? res.json() : null))
             .then(raw => normalizeSourcesPayload(raw))
             .then(data => {
-                if (data) {
+                if (data && token === lastToken) {
                     cache.set(key, { at: Date.now(), data });
                 }
                 inflight.delete(key);
@@ -156,6 +163,26 @@
 
         inflight.set(key, req);
         return req;
+    }
+
+    function whenIdle(callback) {
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(callback, { timeout: 2000 });
+        } else {
+            setTimeout(callback, 200);
+        }
+    }
+
+    // Reads the sources of the library on screen ahead of its filter menu, so that the menu opens complete. Once per
+    // library (the menu refreshes them when it opens), and never before the first cards, which would wait for it.
+    function prefetchSources() {
+        const props = findToolbarFilterProps();
+        const key = props ? queryKey(props.parentId, props.itemType) : null;
+        if (!props || prefetched.has(key) || !document.querySelector('.itemsContainer .card, .itemsContainer .listItem')) {
+            return;
+        }
+        prefetched.add(key);
+        whenIdle(() => loadSources(props.parentId, props.itemType));
     }
 
     function normalizeSourcesPayload(raw) {
@@ -430,13 +457,11 @@
             return;
         }
 
+        checkUser();
         const popover = document.getElementById('filter-popover');
         if (!popover) {
             isExpanded = false;
-            const toolbarProps = findToolbarFilterProps();
-            if (toolbarProps) {
-                loadSources(toolbarProps.parentId, toolbarProps.itemType);
-            }
+            prefetchSources();
             return;
         }
 

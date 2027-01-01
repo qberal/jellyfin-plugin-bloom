@@ -190,9 +190,15 @@ public sealed class LibrarySourceFilter(
             return false;
         }
 
+        args.TryGetValue("parentId", out var parent);
+        if (LibraryFolders.Of(parent as Guid?, types, libraryManager, catalog, store) is { } folders)
+        {
+            return folders.HoldFriends(user: null) && folders.HoldOurs(user: null);
+        }
+
         var hasLocal = false;
         var hasFederated = false;
-        foreach (var item in QueryCandidates(args.TryGetValue("parentId", out var parent) ? parent : null, types))
+        foreach (var item in QueryCandidates(parent, types))
         {
             if (catalog.IsFederatedPath(item.Path))
             {

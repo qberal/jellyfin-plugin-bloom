@@ -95,6 +95,13 @@ public class LibraryFilterController : ControllerBase
             return Ok(new LibrarySourcesResponse([], hiddenTags.ToArray(), false));
         }
 
+        var folders = LibraryFolders.Of(parentId, types, _libraryManager, _catalog, _store);
+        if (folders is { FriendIds.Count: 0 })
+        {
+            // No friend here: no source to choose from, and nothing to hide from the other tags, if there are any.
+            return Ok(new LibrarySourcesResponse([], hiddenTags.ToArray(), true));
+        }
+
         var user = ResolveUser();
         var query = user is null
             ? new InternalItemsQuery()
@@ -107,13 +114,34 @@ public class LibraryFilterController : ControllerBase
         query.EnableTotalRecordCount = false;
         query.DtoOptions = DtoOptions.StoredColumnsOnly;
 
-        var items = parentId is Guid id && _libraryManager.GetItemById(id) is Folder folder
+        var items = folders is not null ? []
+            : parentId is Guid id && _libraryManager.GetItemById(id) is Folder folder
             ? _libraryManager.GetItemList(query, [folder])
             : _libraryManager.GetItemList(query);
 
-        var hasLocal = false;
+        var hasLocal = folders?.HoldOurs(user) ?? false;
         var hasOtherTags = false;
         var peerItems = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        if (folders is not null)
+        {
+            foreach (var peerId in folders.FriendIds.Where(peerId => folders.HoldFriends(user, peerId)))
+            {
+                peerItems[peerId] = null;
+            }
+
+            foreach (var tag in folders.Tags(user).Where(tag => !SourceTags.IsLocalTag(tag)))
+            {
+                if (SourceTags.TryExtractFriendName(tag, out _))
+                {
+                    hiddenTags.Add(tag);
+                }
+                else
+                {
+                    hasOtherTags = true;
+                }
+            }
+        }
 
         foreach (var item in items)
         {
@@ -246,7 +274,7 @@ public class LibraryFilterController : ControllerBase
 /// </summary>
 /// <param name="Sources">Available sources to display in the Server filter category.</param>
 /// <param name="HiddenTags">Bloom source tags that should be hidden from the generic Tags list.</param>
-/// <param name="HasOtherTags">Whether the library contains any non-Bloom tags.</param>
+/// <param name="HasOtherTags">Whether the library contains any non-Bloom tags (true without looking when no friend has a folder in it).</param>
 public sealed record LibrarySourcesResponse(
     IReadOnlyList<LibrarySourceOption> Sources,
     IReadOnlyList<string> HiddenTags,

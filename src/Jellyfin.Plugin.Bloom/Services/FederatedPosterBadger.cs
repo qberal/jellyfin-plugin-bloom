@@ -219,9 +219,13 @@ public sealed class FederatedPosterBadger
             return;
         }
 
-        var badge = BadgeFor(item);
         var info = item.GetImageInfo(ImageType.Primary, 0);
+        if (item is Series or Season && _catalog.IsFederatedPath(item.Path) && await IsSettledAsync(item, info, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
 
+        var badge = BadgeFor(item);
         if (badge is null)
         {
             if (info is not null && IsPlaceholderPath(info.Path))
@@ -262,6 +266,38 @@ public sealed class FederatedPosterBadger
         if (info is { IsLocalFile: true } && !string.IsNullOrEmpty(info.Path))
         {
             await EnsureBadgedAsync(item, info, badge, saveRepository: true, alreadyFullItem: true, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Whether a friend's show or season needs nothing, whether or not we have the show too. Only the database knows
+    /// that, and a page asks for a hundred posters: it is not asked when the answer changes nothing.
+    /// </summary>
+    private async Task<bool> IsSettledAsync(BaseItem item, ItemImageInfo? info, CancellationToken cancellationToken)
+    {
+        if (info is null)
+        {
+            return !TakesPlaceholder(item);
+        }
+
+        // A placeholder goes away once we have the show: it is never settled, even though it is stamped too.
+        if (!info.IsLocalFile || string.IsNullOrEmpty(info.Path) || IsPlaceholderPath(info.Path))
+        {
+            return false;
+        }
+
+        // Same lock and same check as EnsureBadgedAsync: a poster being badged is not served before it is done.
+        var full = Path.GetFullPath(info.Path);
+        var gate = PathLocks.GetOrAdd(full, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var file = new FileInfo(full);
+            return file.Exists && IsStamped(full, file.Length, file.LastWriteTimeUtc.Ticks, requireSafePortrait: PosterBadge.IsWidePoster(full));
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
@@ -553,10 +589,22 @@ public sealed class FederatedPosterBadger
             return true;
         }
 
+        // A show we both have never gets a badge, so this is asked each time its poster is shown: the lookup by id
+        // comes first and answers it.
+        var targetKeys = OwnedIndex.Keys(series.ProviderIds).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (targetKeys.Count > 0 && OwnsSeries(targetKeys, series.ProviderIds))
+        {
+            return true;
+        }
+
         var episodes = _libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Episode],
             AncestorIds = [series.Id],
+
+            // Adds no condition (these are the same episodes), but with AncestorIds alone the database walks every
+            // episode of the server, and with this it starts from the show's.
+            DescendantOfId = series.Id,
             Recursive = true,
             IsVirtualItem = false,
             EnableTotalRecordCount = false,
@@ -567,21 +615,29 @@ public sealed class FederatedPosterBadger
             return true;
         }
 
-        var targetKeys = OwnedIndex.Keys(series.ProviderIds).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (targetKeys.Count == 0)
-        {
-            return false;
-        }
+        // Jellyfin's lookup compares ids to the letter ("Tmdb", not "tmdb"): one it does not find may still be ours.
+        return targetKeys.Count > 0 && OwnsSeries(targetKeys, null);
+    }
 
-        var allSeries = _libraryManager.GetItemList(new InternalItemsQuery
+    /// <summary>
+    /// Whether one of our own series has one of these keys.
+    /// </summary>
+    /// <param name="keys">Keys (see <see cref="OwnedIndex.Keys"/>).</param>
+    /// <param name="providerIds">Provider ids to look up, or null to read every series of the server.</param>
+    private bool OwnsSeries(HashSet<string> keys, Dictionary<string, string>? providerIds)
+    {
+        var found = _libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Series],
+
+            // An empty id would match every series that has one.
+            HasAnyProviderId = providerIds?.Where(p => !string.IsNullOrWhiteSpace(p.Value)).ToDictionary(),
             Recursive = true,
             IsVirtualItem = false,
             EnableTotalRecordCount = false,
             DtoOptions = new DtoOptions(false) { Fields = [ItemFields.ProviderIds], EnableImages = false, EnableUserData = false }
         });
-        return allSeries.OfType<Series>().Any(s => !_catalog.IsFederatedPath(s.Path) && OwnedIndex.Keys(s.ProviderIds).Any(targetKeys.Contains));
+        return found.OfType<Series>().Any(s => !_catalog.IsFederatedPath(s.Path) && OwnedIndex.Keys(s.ProviderIds).Any(keys.Contains));
     }
 
     private bool HasSyncBadgeStamp(string fullPath, string peerId, Dictionary<string, HashSet<string>>? syncBadges)

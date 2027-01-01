@@ -1,13 +1,17 @@
 using System.Net;
 using System.Reflection;
+using System.Security.Claims;
 using System.Text;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Bloom.Api;
 using Jellyfin.Plugin.Bloom.Models;
 using Jellyfin.Plugin.Bloom.Services;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Querying;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -117,6 +121,111 @@ public class LibrarySourceFilterTests
             Assert.Equal(["christmas"], Assert.IsType<string[]>(context.ActionArguments["tags"]));
             return Task.FromResult(new ActionExecutedContext(context, [], context.Controller));
         });
+    }
+
+    [Theory]
+    [InlineData("GetItems")]
+    [InlineData("GetItemsByUserIdLegacy")]
+    public async Task ListsTheItemsToKeepInsideALibrary(string action)
+    {
+        var (filter, library, _) = CreateFilter();
+        var (context, local, alice) = CreateLibraryPage(library, action);
+        var priorExclusion = Guid.NewGuid();
+        context.ActionArguments["excludeItemIds"] = new[] { priorExclusion };
+        context.ActionArguments["tags"] = new[] { "Bloom · This server", "christmas" };
+
+        await Run(filter, context);
+
+        // One id per hidden item would be one SQL parameter each: slow in the thousands, an error past 32,766.
+        Assert.Equal([local.Id], Assert.IsType<Guid[]>(context.ActionArguments["ids"]));
+        Assert.Equal([priorExclusion], Assert.IsType<Guid[]>(context.ActionArguments["excludeItemIds"]));
+        Assert.Equal(["christmas"], Assert.IsType<string[]>(context.ActionArguments["tags"]));
+
+        // Jellyfin only checks that the user may open this library: nothing from elsewhere may be in the list.
+        Assert.Equal([context.ActionArguments["parentId"]], library.ListedFrom.Select(f => (object)f.Id));
+    }
+
+    [Fact]
+    public async Task NothingToKeepGivesAnEmptyPage()
+    {
+        var (filter, library, _) = CreateFilter();
+        var (context, local, alice) = CreateLibraryPage(library);
+        context.ActionArguments["tags"] = new[] { "Shared by Nobody" };
+
+        await Run(filter, context);
+
+        // An empty list would be no filter at all, so the whole library.
+        var id = Assert.Single(Assert.IsType<Guid[]>(context.ActionArguments["ids"]));
+        Assert.DoesNotContain(id, new[] { Guid.Empty, local.Id, alice.Id });
+    }
+
+    [Fact]
+    public async Task NothingToHideLeavesTheRequestAlone()
+    {
+        var (filter, library, store) = CreateFilter();
+        store.Update(s => s.Peers.Add(new PeerRecord { Id = "alice", Name = "Alice" }));
+        var (context, _, _) = CreateLibraryPage(library);
+        context.ActionArguments["tags"] = new[] { "Bloom · This server", "Shared by Alice" };
+
+        await Run(filter, context);
+
+        Assert.DoesNotContain("ids", context.ActionArguments);
+        Assert.DoesNotContain("excludeItemIds", context.ActionArguments);
+        Assert.Empty(Assert.IsType<string[]>(context.ActionArguments["tags"]));
+    }
+
+    [Theory]
+    [InlineData("no parent")]
+    [InlineData("unknown parent")]
+    [InlineData("series")]
+    [InlineData("plain folder")]
+    [InlineData("grouped view")]
+    [InlineData("search")]
+    [InlineData("own ids")]
+    [InlineData("not recursive")]
+    [InlineData("no order")]
+    [InlineData("resumable")]
+    [InlineData("other types")]
+    [InlineData("any type")]
+    [InlineData("collections asked for")]
+    [InlineData("movies grouped into collections")]
+    [InlineData("API key")]
+    public async Task HidesItemsWhereAListOfItemsToKeepWouldChangeThePage(string request)
+    {
+        var (filter, library, _) = CreateFilter();
+        var (context, local, alice) = CreateLibraryPage(library);
+        var args = context.ActionArguments;
+        var ownIds = new[] { local.Id, alice.Id };
+        switch (request)
+        {
+            case "no parent": args.Remove("parentId"); break;
+            case "unknown parent": library.Folder = null; break;
+            case "series": library.Folder = new Series { Id = library.Folder!.Id }; break;
+            case "plain folder": library.Folder = new Folder { Id = library.Folder!.Id }; break;
+            case "grouped view": library.Folder = new UserView { Id = library.Folder!.Id }; break;
+            case "search": args["searchTerm"] = "movie"; break;
+            case "own ids": args["ids"] = ownIds; break;
+            case "not recursive": args["recursive"] = false; break;
+            case "no order": args["sortBy"] = Array.Empty<ItemSortBy>(); break;
+            case "resumable": args["filters"] = new[] { ItemFilter.IsFavorite, ItemFilter.IsResumable }; break;
+            case "other types": args["includeItemTypes"] = new[] { BaseItemKind.Movie, BaseItemKind.BoxSet }; break;
+            case "any type": args["includeItemTypes"] = Array.Empty<BaseItemKind>(); break;
+            case "collections asked for": args["collapseBoxSetItems"] = true; break;
+            case "movies grouped into collections": library.Configuration.EnableGroupingMoviesIntoCollections = true; break;
+            case "API key": context.HttpContext.User = new ClaimsPrincipal(); break;
+        }
+
+        await Run(filter, context);
+
+        Assert.Equal([alice.Id], Assert.IsType<Guid[]>(args["excludeItemIds"]));
+        if (request == "own ids")
+        {
+            Assert.Equal(ownIds, args["ids"]);
+        }
+        else
+        {
+            Assert.DoesNotContain("ids", args);
+        }
     }
 
     [Fact]
@@ -286,6 +395,27 @@ public class LibrarySourceFilterTests
             ActionName = action
         }), [], new Dictionary<string, object?>(), new object());
 
+    /// <summary>A signed-in user's page of a movie library, filtered on this server, holding one movie of ours and one of Alice's.</summary>
+    private static (ActionExecutingContext Context, Movie Local, Movie Alice) CreateLibraryPage(LibraryStub library, string action = "GetItems")
+    {
+        var local = new Movie { Id = Guid.NewGuid(), Path = Path.Combine(Path.GetTempPath(), "local.mkv") };
+        var alice = new Movie { Id = Guid.NewGuid(), Path = Path.Combine(library.MediaRoot, "alice", "movie.strm") };
+        library.Items = [local, alice];
+        library.Folder = new CollectionFolder { Id = Guid.NewGuid() };
+
+        var context = CreateContext("Items", action);
+        context.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("Jellyfin-UserId", Guid.NewGuid().ToString("N"))]));
+        context.ActionArguments["parentId"] = library.Folder.Id;
+        context.ActionArguments["recursive"] = true;
+        context.ActionArguments["includeItemTypes"] = new[] { BaseItemKind.Movie };
+        context.ActionArguments["sortBy"] = new[] { ItemSortBy.SortName };
+        context.ActionArguments["tags"] = new[] { "Bloom · This server" };
+        return (context, local, alice);
+    }
+
+    private static Task Run(LibrarySourceFilter filter, ActionExecutingContext context)
+        => filter.OnActionExecutionAsync(context, () => Task.FromResult(new ActionExecutedContext(context, [], context.Controller)));
+
     private static (LibrarySourceFilter Filter, LibraryStub Stub, FederationStore Store) CreateFilter()
     {
         var library = DispatchProxy.Create<ILibraryManager, LibraryStub>();
@@ -294,7 +424,9 @@ public class LibrarySourceFilterTests
         stub.MediaRoot = paths.DefaultMediaRoot;
         var store = new FederationStore(paths, null, NullLogger<FederationStore>.Instance);
         var catalog = new CatalogService(library, store, null!, NullLogger<CatalogService>.Instance);
-        return (new LibrarySourceFilter(library, catalog, store), stub, store);
+        var configuration = DispatchProxy.Create<IServerConfigurationManager, ConfigurationStub>();
+        ((ConfigurationStub)configuration).Configuration = stub.Configuration;
+        return (new LibrarySourceFilter(library, catalog, store, configuration), stub, store);
     }
 
     private static LibraryFilterController CreateController(LibraryStub stub, FederationStore store)
@@ -314,8 +446,33 @@ public class LibrarySourceFilterTests
 
         public IReadOnlyList<BaseItem> Items { get; set; } = [];
 
-        protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
-            => targetMethod?.Name == nameof(ILibraryManager.GetItemList) ? Items : throw new NotSupportedException(targetMethod?.Name);
+        public Folder? Folder { get; set; }
+
+        public IReadOnlyList<BaseItem> ListedFrom { get; private set; } = [];
+
+        public ServerConfiguration Configuration { get; } = new();
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(ILibraryManager.GetItemById):
+                    return Folder?.Id == (Guid)args![0]! ? Folder : null;
+                case nameof(ILibraryManager.GetItemList):
+                    ListedFrom = args!.ElementAtOrDefault(1) as IReadOnlyList<BaseItem> ?? [];
+                    return Items;
+                default:
+                    throw new NotSupportedException(targetMethod?.Name);
+            }
+        }
+    }
+
+    public class ConfigurationStub : DispatchProxy
+    {
+        public ServerConfiguration Configuration { get; set; } = new();
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod?.Name == "get_" + nameof(IServerConfigurationManager.Configuration) ? Configuration : throw new NotSupportedException(targetMethod?.Name);
     }
 
     public class UserStub : DispatchProxy

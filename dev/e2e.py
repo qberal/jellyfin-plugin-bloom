@@ -849,6 +849,39 @@ def main():
     kid_id, kid_call = login("enfant")
     check(seen_by(kid_call, kid_id)[0] == ["Deux Versions", "Film en Commun", "Le Film de Bob"], "… et ne voit en effet pas ses films")
 
+    print("== Filtre par serveur : rien de plus que ce que l'utilisateur a le droit de voir")
+    show_library = next(f["ItemId"] for f in folders if f["CollectionType"] == "tvshows")
+
+    def ticked(call, uid, library, source):
+        # A library, its types, an order, no search: Bloom gives Jellyfin the items to keep ("ids"). Jellyfin then no longer
+        # limits them to the user's libraries: it only checks that the user may open this one.
+        q = urllib.parse.urlencode({"userId": uid, "parentId": library, "includeItemTypes": "Movie,Series,Episode", "recursive": "true",
+                                    "sortBy": "SortName", "tags": source, "fields": "Path"})
+        code, res = call("GET", "/Items?" + q)
+        return code, sorted(i["Path"] for i in res.get("Items", [])) if isinstance(res, dict) else []
+
+    _, cousin = api("bob", "POST", "/Users/New", {"Name": "cousin", "Password": "cousin"})
+    cousin["Policy"].update(EnableAllFolders=False, EnabledFolders=[show_library])
+    api("bob", "POST", f"/Users/{cousin['Id']}/Policy", cousin["Policy"])
+    api("bob", "POST", f"/Bloom/Admin/Peers/{alice_id}", {"VisibleToEveryone": False, "VisibleTo": [bob["user"], cousin["Id"]]})
+    cousin_id, cousin_call = login("cousin")
+    for source in (local_tag, tag):
+        code, paths = ticked(cousin_call, cousin_id, movie_library, source)
+        check(code in (401, 403, 404) and not paths, f"« cousin », limité aux séries : la bibliothèque Films lui est refusée avec « {source} » coché ({code})")
+    _, own = ticked(cousin_call, cousin_id, show_library, local_tag)
+    _, shared = ticked(cousin_call, cousin_id, show_library, tag)
+    print("     séries de « cousin » :", own, shared)
+    check(len(own) == 3 and all(p.startswith("/media/shows/") for p in own), "… dans ses séries, « Ce serveur » ne montre que la série et les 2 épisodes de Bob")
+    check(len(shared) == 4 and all("/bloom/" in p and "/Série de Test" in p for p in shared), "… et Alice, que sa série et ses 3 épisodes")
+    check([ticked(kid_call, kid_id, library, tag) for library in (movie_library, show_library)] == [(200, [])] * 2,
+          "« enfant », à qui Bob cache Alice, ne voit rien d'elle en la cochant")
+    _, before_rule = ticked(kid_call, kid_id, movie_library, local_tag)
+    _, user = api("bob", "GET", f"/Users/{kid_id}")
+    api("bob", "POST", f"/Users/{kid_id}/Policy", {**user["Policy"], "BlockUnratedItems": ["Movie"]})
+    check(len(before_rule) == 3 and ticked(kid_call, kid_id, movie_library, local_tag) == (200, []),
+          "… ni, « Ce serveur » coché, les films sans classification quand son contrôle parental les bloque")
+    api("bob", "DELETE", f"/Users/{cousin_id}")
+
     code, _ = api("bob", "POST", f"/Bloom/Admin/Peers/{alice_id}", {"VisibleToEveryone": True})
     check(code == 204 and blocked(teen_id) == ["Horreur"] and not tags_alice & set(blocked(kid_id)),
           "rendus à tout le monde : les tags d'Alice quittent le contrôle parental, « Horreur » reste")

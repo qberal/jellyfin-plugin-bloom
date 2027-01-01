@@ -197,8 +197,8 @@ public sealed class FederatedTrickplayFilterTests : IDisposable
 
         public override bool IsVisibleStandalone(User user) => !HiddenFrom.Contains(user.Id);
 
-        public override IReadOnlyList<MediaSourceInfo> GetMediaSources(bool enablePathSubstitution)
-            => Versions.Select(v => new MediaSourceInfo { Id = v.Id.ToString("N", CultureInfo.InvariantCulture) }).ToList();
+        /// <summary>Reads the streams of every version: too slow for a list.</summary>
+        public override IReadOnlyList<MediaSourceInfo> GetMediaSources(bool enablePathSubstitution) => throw new NotSupportedException();
 
         protected override IEnumerable<(BaseItem Item, MediaSourceType MediaSourceType)> GetAllItemsForMediaSources()
             => Versions.Select(v => ((BaseItem)v, MediaSourceType.Default));

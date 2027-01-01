@@ -77,13 +77,15 @@ internal sealed class FederatedTrickplayFilter(ILibraryManager libraryManager, I
             return;
         }
 
-        foreach (var source in video.GetMediaSources(false))
+        // Each version is a media source with the same ID. GetMediaSources would also read every version's streams.
+        foreach (var id in video.GetAllVersions().Select(v => v.Id))
         {
-            if (!dto.Trickplay.ContainsKey(source.Id) && Guid.TryParse(source.Id, out var sourceId) && sourceId != Guid.Empty
-                && libraryManager.GetItemById<Video>(sourceId, user) is Video version
+            var sourceId = id.ToString("N", CultureInfo.InvariantCulture);
+            if (!dto.Trickplay.ContainsKey(sourceId)
+                && libraryManager.GetItemById<Video>(id, user) is Video version
                 && await trickplay.ReadAsync(version.Path, cancellationToken).ConfigureAwait(false) is { } preview)
             {
-                dto.Trickplay[source.Id] = preview.Manifest.Resolutions.ToDictionary(r => r.Width, r => new TrickplayInfoDto(r.ToJellyfin()));
+                dto.Trickplay[sourceId] = preview.Manifest.Resolutions.ToDictionary(r => r.Width, r => new TrickplayInfoDto(r.ToJellyfin()));
             }
         }
     }

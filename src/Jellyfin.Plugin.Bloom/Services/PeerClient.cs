@@ -51,6 +51,21 @@ public sealed record PeerEndpoint(string Id, string Url, string PublicKey)
 }
 
 /// <summary>
+/// What came out of waking a friend's server.
+/// </summary>
+public enum WakeResult
+{
+    /// <summary>It answered.</summary>
+    Up,
+
+    /// <summary>It gave a sign of life, but no proper answer: playing may still work.</summary>
+    Unsure,
+
+    /// <summary>Nothing answered at its address.</summary>
+    NoAnswer
+}
+
+/// <summary>
 /// Sends signed requests to friend servers and checks their signed answers.
 /// </summary>
 public sealed class PeerClient
@@ -61,6 +76,18 @@ public sealed class PeerClient
     /// </summary>
     public const string HttpClientName = "Bloom";
 
+    /// <summary>
+    /// Name of the HTTP client that wakes the friends who do not sleep: the same, but it gives up sooner on a server
+    /// it cannot connect to (<see cref="WakeConnectTimeout"/>).
+    /// </summary>
+    public const string WakeHttpClientName = "BloomWake";
+
+    /// <summary>
+    /// How long connecting to a server that should be up may take. On a bad line, a lost packet is sent again after
+    /// 1 then 3 seconds. Jellyfin, which reads the movie next, does not wait longer either.
+    /// </summary>
+    public static readonly TimeSpan WakeConnectTimeout = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan IdentityTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>A catalog page of 500 items is a few MB: anything much bigger is not a real answer.</summary>
@@ -68,6 +95,12 @@ public sealed class PeerClient
 
     private static readonly TimeSpan JsonTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan WakeTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The same for a friend whose last sync failed. A sync wakes a sleeping server too, and waits longer for it
+    /// (<see cref="JsonTimeout"/>): this one is most likely off behind a proxy, not starting.
+    /// </summary>
+    private static readonly TimeSpan FailingWakeTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ServerIdentity _identity;
@@ -261,33 +294,42 @@ public sealed class PeerClient
     /// </summary>
     /// <param name="peer">Friend.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Whether the friend's server is up.</returns>
-    public async Task<bool> WakeAsync(PeerEndpoint peer, CancellationToken cancellationToken)
+    /// <returns>Whether the friend's server is up, or at least there.</returns>
+    public async Task<WakeResult> WakeAsync(PeerRecord peer, CancellationToken cancellationToken)
     {
-        var client = _httpClientFactory.CreateClient(HttpClientName);
+        var endpoint = PeerEndpoint.From(peer);
+        var client = _httpClientFactory.CreateClient(peer.Sleeps ? HttpClientName : WakeHttpClientName);
+        var answerTimeout = peer.Sleeps || peer.LastError is null ? WakeTimeout : FailingWakeTimeout;
+        var starting = false;
         try
         {
             using var response = await Waking.SendAsync(
                 async token =>
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    timeout.CancelAfter(WakeTimeout);
+                    timeout.CancelAfter(answerTimeout);
                     using var request = new HttpRequestMessage(HttpMethod.Post, Combine(peer.Url, "/Bloom/Peer/Wake")) { Content = new ByteArrayContent([]) };
                     return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 },
                 Waking.Budget,
                 cancellationToken,
-                (status, wait) => LogWaking(peer, status, wait)).ConfigureAwait(false);
-            return !Waking.IsWaking(response.StatusCode);
+                (status, wait) =>
+                {
+                    starting = true;
+                    LogWaking(endpoint, status, wait);
+                }).ConfigureAwait(false);
+            return Waking.IsWaking(response.StatusCode) ? WakeResult.Unsure : WakeResult.Up;
         }
         catch (HttpRequestException ex)
         {
+            // Anything but a connection that cannot be made comes from a server that is there. For example, Jellyfin
+            // plays movies from an address whose certificate has expired.
             _logger.LogDebug(ex, "Bloom: {Url} unreachable", peer.Url);
-            return false;
+            return !starting && ex.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError ? WakeResult.NoAnswer : WakeResult.Unsure;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return starting ? WakeResult.Unsure : WakeResult.NoAnswer;
         }
     }
 

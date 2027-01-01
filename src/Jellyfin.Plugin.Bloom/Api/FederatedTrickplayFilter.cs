@@ -6,6 +6,7 @@ using System.Net.Mime;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.Bloom.Models;
 using Jellyfin.Plugin.Bloom.Services;
 using MediaBrowser.Controller.Entities;
@@ -19,7 +20,7 @@ using Microsoft.AspNetCore.Mvc.Filters;
 namespace Jellyfin.Plugin.Bloom.Api;
 
 /// <summary>Exposes friends' preview sheets through Jellyfin's existing item and trickplay APIs.</summary>
-internal sealed class FederatedTrickplayFilter(ILibraryManager libraryManager, FriendTrickplay trickplay) : IAsyncActionFilter, IAsyncResultFilter
+internal sealed class FederatedTrickplayFilter(ILibraryManager libraryManager, IUserManager userManager, FriendTrickplay trickplay) : IAsyncActionFilter, IAsyncResultFilter
 {
     public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
     {
@@ -35,9 +36,15 @@ internal sealed class FederatedTrickplayFilter(ILibraryManager libraryManager, F
                 IEnumerable<BaseItemDto> list => list,
                 _ => []
             };
-            foreach (var item in items.Where(i => i?.Trickplay is not null))
+            var withPreviews = items.Where(i => i?.Trickplay is not null).ToList();
+            if (withPreviews.Count > 0)
             {
-                await AddManifestAsync(item, userId, http.RequestAborted).ConfigureAwait(false);
+                // Read once: Jellyfin reads the user from its database each time it is given the ID.
+                var user = userId == Guid.Empty ? null : userManager.GetUserById(userId);
+                foreach (var item in withPreviews)
+                {
+                    await AddManifestAsync(item, user, http.RequestAborted).ConfigureAwait(false);
+                }
             }
         }
         await next().ConfigureAwait(false);
@@ -63,9 +70,9 @@ internal sealed class FederatedTrickplayFilter(ILibraryManager libraryManager, F
         }
     }
 
-    private async Task AddManifestAsync(BaseItemDto dto, Guid userId, CancellationToken cancellationToken)
+    private async Task AddManifestAsync(BaseItemDto dto, User? user, CancellationToken cancellationToken)
     {
-        if (dto.Id == Guid.Empty || libraryManager.GetItemById<Video>(dto.Id, userId) is not Video video)
+        if (dto.Id == Guid.Empty || libraryManager.GetItemById<Video>(dto.Id, user) is not Video video)
         {
             return;
         }
@@ -73,7 +80,7 @@ internal sealed class FederatedTrickplayFilter(ILibraryManager libraryManager, F
         foreach (var source in video.GetMediaSources(false))
         {
             if (!dto.Trickplay.ContainsKey(source.Id) && Guid.TryParse(source.Id, out var sourceId) && sourceId != Guid.Empty
-                && libraryManager.GetItemById<Video>(sourceId, userId) is Video version
+                && libraryManager.GetItemById<Video>(sourceId, user) is Video version
                 && await trickplay.ReadAsync(version.Path, cancellationToken).ConfigureAwait(false) is { } preview)
             {
                 dto.Trickplay[source.Id] = preview.Manifest.Resolutions.ToDictionary(r => r.Width, r => new TrickplayInfoDto(r.ToJellyfin()));

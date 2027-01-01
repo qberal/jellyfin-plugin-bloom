@@ -287,6 +287,163 @@ public sealed class FederatedPosterBadgerTests : IDisposable
     }
 
     [Fact]
+    public async Task ShowPosterAlreadyBadgedIsServedWithoutAskingWhatWeOwn()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+        var show = FriendShow(paths, "Show", "555");
+        var season = new Season { Id = Guid.NewGuid(), Name = "Season 1", SeriesId = show.Id, Path = Path.Combine(show.Path, "Season 01") };
+        var poster = Poster(show);
+        stub.Items = [show, season];
+
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        Assert.True(DarkestBottomBlue(poster) < 120, "the first request draws the badge");
+
+        // Each of these requests is made for every poster of a page: none may read the library.
+        var badged = File.ReadAllBytes(poster);
+        stub.Queries.Clear();
+        stub.UpdatedIds.Clear();
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        await badger.BadgeOnAccessAsync(season.Id, CancellationToken.None);
+
+        Assert.Empty(stub.Queries);
+        Assert.Empty(stub.UpdatedIds);
+        Assert.Equal(badged, File.ReadAllBytes(poster));
+        Assert.Null(season.GetImageInfo(ImageType.Primary, 0));
+
+        // Another image in its place (e.g. metadata refresh) is badged again.
+        WriteUniformPoster(poster, new SKColor(190, 190, 190));
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        Assert.True(DarkestBottomBlue(poster) < 120, "a replaced poster is badged again");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WideShowPosterBadgedOutsideTheCardIsBadgedAgainOnAccess(bool portraitSafe)
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+        var show = FriendShow(paths, "Show", "555");
+        var poster = Poster(show, 1280, 720);
+        stub.Items = [show];
+
+        // Without portraitSafe: a stamp written before the badge was kept inside the 2:3 card.
+        var file = new FileInfo(poster);
+        Directory.CreateDirectory(paths.DataDir);
+        File.WriteAllText(paths.BadgedPostersFile, System.Text.Json.JsonSerializer.Serialize(
+            new Dictionary<string, object> { [Path.GetFullPath(poster)] = new { length = file.Length, modifiedTicks = file.LastWriteTimeUtc.Ticks, portraitSafe } }));
+
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+
+        Assert.Equal(portraitSafe, stub.UpdatedIds.Count == 0);
+    }
+
+    [Theory]
+    [InlineData("Tmdb", "555", true)]
+    [InlineData("tmdb", "555", true)] // Jellyfin's lookup by id misses this one
+    [InlineData("Tmdb", "556", false)]
+    [InlineData(null, null, false)]
+    public async Task ShowWeOwnToo_IsNotBadgedOnAccess(string? ownProvider, string? ownId, bool owned)
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+        var show = FriendShow(paths, "Show", "555");
+        var poster = Poster(show);
+        var ours = new Series { Id = Guid.NewGuid(), Name = "Show", Path = Path.Combine(_root, "local-tv", "Show") };
+        if (ownProvider is not null)
+        {
+            ours.ProviderIds = new Dictionary<string, string> { [ownProvider] = ownId! };
+        }
+
+        stub.Items = [show, ours, EpisodeOf(show), EpisodeOf(ours)];
+
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+
+        Assert.Equal(owned, DarkestBottomBlue(poster) > 185);
+        if (owned && ownProvider == "Tmdb")
+        {
+            // Never badged, so asked each time it is shown: one lookup, not a read of the whole library.
+            Assert.NotNull(Assert.Single(stub.Queries).HasAnyProviderId);
+        }
+    }
+
+    [Fact]
+    public async Task UnidentifiedShowHoldingOneOfOurEpisodes_IsNotBadgedOnAccess()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+        var show = FriendShow(paths, "Show", null);
+        var poster = Poster(show);
+        var ours = EpisodeOf(show);
+        ours.Path = Path.Combine(_root, "local-tv", "Show", "S01E02.mkv");
+        stub.Items = [show, EpisodeOf(show), ours];
+
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+
+        Assert.True(DarkestBottomBlue(poster) > 185, "a show holding an episode of ours must not receive a friend badge");
+
+        // With AncestorIds alone, the database walks every episode of the server.
+        var query = Assert.Single(stub.Queries);
+        Assert.Equal([show.Id], query.AncestorIds);
+        Assert.Equal(show.Id, query.DescendantOfId);
+    }
+
+    [Fact]
+    public async Task ShowPlaceholderFollowsWhatWeOwnOnAccess()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+        var show = FriendShow(paths, "Show", "555");
+        var ours = new Series { Id = Guid.NewGuid(), Name = "Show", Path = Path.Combine(_root, "local-tv", "Show"), ProviderIds = new Dictionary<string, string> { ["Tmdb"] = "555" } };
+        stub.Items = [show];
+
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        var placeholder = show.GetImageInfo(ImageType.Primary, 0)?.Path;
+        Assert.True(File.Exists(placeholder));
+
+        // We get the show: the placeholder goes, although it is stamped like any badged poster.
+        stub.Items = [show, ours];
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        Assert.Null(show.GetImageInfo(ImageType.Primary, 0));
+        Assert.False(File.Exists(placeholder));
+
+        // We delete it: the placeholder comes back. Then badges are turned off: it goes again.
+        stub.Items = [show];
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        Assert.True(File.Exists(placeholder));
+        store.Update(s => s.Settings.BadgePosters = false);
+        await badger.BadgeOnAccessAsync(show.Id, CancellationToken.None);
+        Assert.Null(show.GetImageInfo(ImageType.Primary, 0));
+        Assert.False(File.Exists(placeholder));
+    }
+
+    [Fact]
     public void BatchWritesStampsOnceAtTheEnd()
     {
         var (badger, _, _, paths) = CreateHarness();
@@ -418,6 +575,26 @@ public sealed class FederatedPosterBadgerTests : IDisposable
         return (badger, stub, store, paths);
     }
 
+    private static Series FriendShow(FederationPaths paths, string name, string? tmdb)
+        => new()
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            Path = Path.Combine(paths.DefaultMediaRoot, "alice-id", "tv", name),
+            ProviderIds = tmdb is null ? [] : new Dictionary<string, string> { ["Tmdb"] = tmdb }
+        };
+
+    private static Episode EpisodeOf(Series series)
+        => new() { Id = Guid.NewGuid(), Name = "Ep 1", SeriesId = series.Id, Path = Path.Combine(series.Path, "S01E01.strm") };
+
+    private string Poster(Series series, int width = 400, int height = 600)
+    {
+        var path = Path.Combine(_root, "metadata", series.Id.ToString("N"), "poster.jpg");
+        WriteUniformPoster(path, new SKColor(200, 200, 200), width, height);
+        series.SetImage(new ItemImageInfo { Path = path, Type = ImageType.Primary }, 0);
+        return path;
+    }
+
     private static void WriteUniformPoster(string path, SKColor color, int width = 400, int height = 600)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -446,6 +623,8 @@ public sealed class FederatedPosterBadgerTests : IDisposable
 
         public List<Guid> UpdatedIds { get; } = [];
 
+        public List<InternalItemsQuery> Queries { get; } = [];
+
         public string? ConvertedPath { get; set; }
 
         public bool ConvertedCalled { get; private set; }
@@ -455,7 +634,9 @@ public sealed class FederatedPosterBadgerTests : IDisposable
             switch (targetMethod?.Name)
             {
                 case nameof(ILibraryManager.GetItemList):
-                    return Items;
+                    var query = (InternalItemsQuery)args![0]!;
+                    Queries.Add(query);
+                    return Items.Where(i => Matches(i, query)).ToList();
                 case nameof(ILibraryManager.GetItemById):
                     var id = (Guid)args![0]!;
                     return Items.FirstOrDefault(i => i.Id == id);
@@ -472,5 +653,11 @@ public sealed class FederatedPosterBadgerTests : IDisposable
                     throw new NotSupportedException(targetMethod?.Name);
             }
         }
+
+        // Like Jellyfin: ids are compared to the letter, name of the provider included.
+        private static bool Matches(BaseItem item, InternalItemsQuery query)
+            => query.IncludeItemTypes.Contains(item.GetBaseItemKind())
+                && (query.AncestorIds.Length == 0 || (item is Episode episode && query.AncestorIds.Contains(episode.SeriesId)))
+                && (query.HasAnyProviderId is not { Count: > 0 } ids || item.ProviderIds.Any(p => ids.Any(i => i.Key == p.Key && (i.Value.Length == 0 || i.Value == p.Value))));
     }
 }

@@ -5,10 +5,12 @@ using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Extensions;
 using Jellyfin.Plugin.Bloom.Services;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Querying;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -22,7 +24,8 @@ namespace Jellyfin.Plugin.Bloom.Api;
 public sealed class LibrarySourceFilter(
     ILibraryManager libraryManager,
     CatalogService catalog,
-    FederationStore store) : IAsyncActionFilter
+    FederationStore store,
+    IServerConfigurationManager configuration) : IAsyncActionFilter
 {
     private static readonly BaseItemKind[] MediaTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Season, BaseItemKind.Episode];
 
@@ -41,7 +44,7 @@ public sealed class LibrarySourceFilter(
             && value is string[] tags
             && tags.Any(SourceTags.IsSourceTag))
         {
-            ApplySourceFilter(args, tags);
+            ApplySourceFilter(context.HttpContext, args, tags);
         }
 
         var executed = await next().ConfigureAwait(false);
@@ -55,7 +58,7 @@ public sealed class LibrarySourceFilter(
         }
     }
 
-    private void ApplySourceFilter(IDictionary<string, object?> args, string[] tags)
+    private void ApplySourceFilter(HttpContext http, IDictionary<string, object?> args, string[] tags)
     {
         var wantLocal = tags.Any(SourceTags.IsLocalTag);
         var peers = store.Snapshot().Peers;
@@ -89,10 +92,8 @@ public sealed class LibrarySourceFilter(
             ? MediaTypes.Intersect(selected).ToArray()
             : MediaTypes;
 
-        var excluded = args.TryGetValue("excludeItemIds", out var existing) && existing is Guid[] ids
-            ? ids.ToHashSet()
-            : [];
-
+        var kept = new List<Guid>();
+        var hidden = new List<Guid>();
         if (types.Length > 0)
         {
             foreach (var item in QueryCandidates(args.TryGetValue("parentId", out var parent) ? parent : null, types))
@@ -103,16 +104,63 @@ public sealed class LibrarySourceFilter(
                     : wantedPeerIds.Contains(peerId)
                       || item.Tags.Any(t => unmatchedFriendCleanTags.Contains(t.GetCleanValue()));
 
-                if (!keep)
-                {
-                    excluded.Add(item.Id);
-                }
+                (keep ? kept : hidden).Add(item.Id);
             }
         }
 
-        // Let Jellyfin apply the exclusions along with any remaining normal tags, access checks, search and pagination.
+        // Let Jellyfin apply the source along with any remaining normal tags, access checks, search and pagination.
         args["tags"] = normalTags.ToArray();
-        args["excludeItemIds"] = excluded.ToArray();
+        if (hidden.Count > 0 && CanListKeptItems(http, args))
+        {
+            // Jellyfin takes an empty list for no filter at all: an id nothing has gives the empty page.
+            args["ids"] = kept.Count > 0 ? kept.ToArray() : [Guid.NewGuid()];
+        }
+        else if (hidden.Count > 0)
+        {
+            args["excludeItemIds"] = args.TryGetValue("excludeItemIds", out var existing) && existing is Guid[] excluded
+                ? excluded.Union(hidden).ToArray()
+                : hidden.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Whether Jellyfin can be given the items to keep ("ids") rather than the ones to hide ("excludeItemIds"). It reads
+    /// the first as a single SQL parameter and the second as one parameter per item, which gets slow in the thousands
+    /// and fails past 32,766. But with "ids" it also skips the user's library restriction, the folder's own way of
+    /// listing its items, collections grouping and its default order: only where none of them counts is the page the same.
+    /// </summary>
+    private bool CanListKeptItems(HttpContext http, IDictionary<string, object?> args)
+    {
+        // Jellyfin checks that the user may open this library, and every kept item was listed from it. Any other parent
+        // (or none) needs the restriction "ids" skips, or lists its items its own way (series, season, grouped view).
+        if (!args.TryGetValue("parentId", out var parent) || parent is not Guid parentId || libraryManager.GetItemById(parentId) is not CollectionFolder)
+        {
+            return false;
+        }
+
+        // Items of other types were not looked at: exclusions leave them in the page, "ids" would not.
+        if (!args.TryGetValue("includeItemTypes", out var types) || types is not BaseItemKind[] { Length: > 0 } kinds || !kinds.All(MediaTypes.Contains))
+        {
+            return false;
+        }
+
+        // Jellyfin adds what it finds for a search to "ids", and sorts the page like "ids" when no order is asked for. It
+        // doesn't group the versions of resumable items, which leaves items of the same name in the order it reads them.
+        if ((args.TryGetValue("ids", out var ids) && ids is Guid[] { Length: > 0 })
+            || (args.TryGetValue("searchTerm", out var search) && search is string { Length: > 0 })
+            || (args.TryGetValue("recursive", out var recursive) && recursive is false)
+            || (args.TryGetValue("filters", out var filters) && filters is ItemFilter[] flags && flags.Contains(ItemFilter.IsResumable))
+            || !args.TryGetValue("sortBy", out var sortBy) || sortBy is not ItemSortBy[] { Length: > 0 })
+        {
+            return false;
+        }
+
+        // Movies and shows grouped into their collections. Without a user (API key), Jellyfin groups them whatever the settings.
+        var grouped = args.TryGetValue("collapseBoxSetItems", out var collapse) && collapse is bool asked
+            ? asked
+            : (kinds.Contains(BaseItemKind.Movie) && configuration.Configuration.EnableGroupingMoviesIntoCollections)
+              || (kinds.Contains(BaseItemKind.Series) && configuration.Configuration.EnableGroupingShowsIntoCollections);
+        return !grouped && Guid.TryParse(http.User.FindFirst("Jellyfin-UserId")?.Value, out var userId) && userId != Guid.Empty;
     }
 
     private void ExposeLocalSourceTag(IDictionary<string, object?> args, BaseItemKind[] kinds, object? filters)

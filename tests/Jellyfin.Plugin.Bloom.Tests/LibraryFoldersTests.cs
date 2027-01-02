@@ -55,23 +55,10 @@ public class LibraryFoldersTests
         var tags = await Filters(movies.Id, null, "christmas");
 
         Assert.Empty(sources.Sources);
+        Assert.True(sources.HasOtherTags);
         Assert.DoesNotContain(sources.HiddenTags, t => t.Contains("Alice", StringComparison.Ordinal));
         Assert.Equal(["christmas"], tags);
-        Assert.Empty(_library.Calls);
-    }
-
-    [Fact]
-    public async Task NothingIsReadOnAServerWithoutFriends()
-    {
-        var show = new Series { Id = Guid.NewGuid() };
-        _library.ById[show.Id] = show;
-        foreach (var parentId in new Guid?[] { null, show.Id })
-        {
-            Assert.Empty(Sources(parentId).Sources);
-            Assert.Empty(await Filters(parentId, null));
-        }
-
-        Assert.Empty(_library.Calls);
+        Assert.Equal([nameof(ILibraryManager.GetTagNames)], _library.Calls);
     }
 
     /// <summary>The folders and the list of every item give the same answer: only the second one loads the library.</summary>
@@ -87,12 +74,22 @@ public class LibraryFoldersTests
     [InlineData("one of two friends hidden from this user", "local,bob")]
     [InlineData("other tags", "local,alice")]
     [InlineData("friend under an old name", "local,alice")]
+    [InlineData("no friend's folder", "")]
+    [InlineData("link to a friend's folder", "")]
+    [InlineData("friend's folder in another case", "")]
+    [InlineData("folders with a trailing slash", "local,alice")]
     public async Task FoldersTellTheSameAsReadingEveryItem(string scene, string expected)
     {
         AddFriend("alice", "Alice");
         AddFriend("bob", "Bob");
         string ours = Ours("shows"), alice = Friends("alice"), bob = Friends("bob");
-        var library = AddLibrary(ours, alice, bob);
+        var library = scene switch
+        {
+            "no friend's folder" or "link to a friend's folder" => AddLibrary(ours),
+            "friend's folder in another case" => AddLibrary(ours, alice = Path.Combine(_mediaRoot.ToUpperInvariant(), "alice", "library")),
+            "folders with a trailing slash" => AddLibrary(ours += Path.DirectorySeparatorChar, alice += Path.DirectorySeparatorChar),
+            _ => AddLibrary(ours, alice, bob)
+        };
         void Our(params string[] tags) => AddEpisode(library, ours, "S01E01.mkv", tags);
         void Alices(params string[] tags) => AddEpisode(library, alice, "S01E01.strm", ["Shared by Alice", .. tags]);
         void Bobs() => AddEpisode(library, bob, "S01E01.strm", "Fédération : Bob");
@@ -108,6 +105,10 @@ public class LibraryFoldersTests
             case "one of two friends hidden from this user": Our(); Alices("christmas"); Bobs(); Block("shared by alice"); break;
             case "other tags": Our("christmas"); Alices(); break;
             case "friend under an old name": Our(); Alices("Shared by Alicia"); break;
+            case "no friend's folder": Our("christmas"); break;
+            case "link to a friend's folder": Our("Shared by Alice"); break;
+            case "friend's folder in another case": Our(); Alices(); break;
+            case "folders with a trailing slash": Our("christmas"); Alices(); break;
         }
 
         // Without a library to look at, every item is read.
@@ -133,14 +134,21 @@ public class LibraryFoldersTests
     [InlineData("unknown folder")]
     [InlineData("seasons")]
     [InlineData("show")]
+    [InlineData("last friend removed a moment ago")]
+    [InlineData("whole server, last friend removed a moment ago")]
     public async Task ItemsAreReadWhenTheFoldersCannotTell(string scene)
     {
-        AddFriend("alice", "Alice");
+        var removed = scene.Contains("removed", StringComparison.Ordinal);
+        if (!scene.Contains("last friend", StringComparison.Ordinal))
+        {
+            AddFriend("alice", "Alice");
+        }
+
         var types = scene == "seasons" ? "Season" : "Episode";
         var library = scene switch
         {
             "friends' folders inside ours" => AddLibrary(Path.GetDirectoryName(_mediaRoot)!),
-            "friend removed a moment ago" => AddLibrary(Ours("shows"), Friends("claire")),
+            _ when removed => AddLibrary(Ours("shows"), Friends("claire")),
             _ => AddLibrary(Ours("shows"), Friends("alice"))
         };
         switch (scene)
@@ -150,10 +158,11 @@ public class LibraryFoldersTests
         }
 
         AddEpisode(library, Ours("shows"), "S01E01.mkv");
-        AddEpisode(library, Friends(scene == "friend removed a moment ago" ? "claire" : "alice"), "S01E01.strm", "Shared by Someone");
+        AddEpisode(library, Friends(removed ? "claire" : "alice"), "S01E01.strm", "Shared by Someone");
 
-        Assert.Equal(2, Sources(library.Id, types: types).Sources.Count);
-        Assert.Single(await Filters(library.Id, null, types: types));
+        Guid? parentId = scene.StartsWith("whole server", StringComparison.Ordinal) ? null : library.Id;
+        Assert.Equal(2, Sources(parentId, types: types).Sources.Count);
+        Assert.Single(await Filters(parentId, null, types: types));
         Assert.Equal([nameof(ILibraryManager.GetItemList), nameof(ILibraryManager.GetItemList)], _library.Calls);
     }
 

@@ -44,14 +44,14 @@ internal sealed class LibraryFolders
     /// <returns>The folders, or null when they can't tell and the items have to be read.</returns>
     public static LibraryFolders? Of(Guid? parentId, BaseItemKind[] types, ILibraryManager libraryManager, CatalogService catalog, FederationStore store)
     {
-        var folders = new LibraryFolders(libraryManager, types);
-        var peers = store.Snapshot().Peers;
         if (parentId is not Guid id || libraryManager.GetItemById(id) is not CollectionFolder { PhysicalFolderIds.Length: > 0 } library)
         {
-            // The whole server, a show, a collection: only having no friend at all answers for them.
-            return peers.Count == 0 ? folders : null;
+            // The whole server, a show, a collection.
+            return null;
         }
 
+        var folders = new LibraryFolders(libraryManager, types);
+        var peers = store.Snapshot().Peers;
         var mediaRoot = WithSeparator(store.GetMediaRoot());
         foreach (var folderId in library.PhysicalFolderIds)
         {

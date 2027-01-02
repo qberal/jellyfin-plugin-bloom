@@ -30,7 +30,11 @@ public sealed class OfflineFriendTests : IDisposable
     private readonly List<string> _clients = [];
     private readonly FederationStore _store;
     private readonly TestMovie _movie;
+    private readonly List<string> _asked = [];
     private Func<HttpResponseMessage> _answer = () => new HttpResponseMessage(HttpStatusCode.NoContent);
+
+    /// <summary>When set, the wake request stays without an answer, and this answers the request that follows it.</summary>
+    private Func<HttpResponseMessage>? _secondAnswer;
 
     public OfflineFriendTests()
     {
@@ -43,25 +47,19 @@ public sealed class OfflineFriendTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, true);
 
-    public static TheoryData<Exception> NothingAnswers => new()
+    public static TheoryData<Exception> FailsFast => new()
     {
-        new HttpRequestException(HttpRequestError.ConnectionError),
-        new HttpRequestException(HttpRequestError.NameResolutionError),
-        new TaskCanceledException() // the connection or the answer took too long
-    };
-
-    public static TheoryData<Exception> SomethingIsThere => new()
-    {
+        new HttpRequestException(HttpRequestError.ConnectionError), // refused: Jellyfin will see it as fast as we did
+        new HttpRequestException(HttpRequestError.NameResolutionError), // our DNS may be the one that is down
         new HttpRequestException(HttpRequestError.SecureConnectionError), // expired certificate: Jellyfin does not check it
         new HttpRequestException(HttpRequestError.ResponseEnded),
         new HttpRequestException(HttpRequestError.InvalidResponse)
     };
 
-    [Theory]
-    [MemberData(nameof(NothingAnswers))]
-    public async Task JellyfinDoesNotReadTheMovieOfAFriendWhoIsOff(Exception error)
+    [Fact]
+    public async Task JellyfinDoesNotReadTheMovieOfAFriendWhoIsOff()
     {
-        _answer = () => throw error;
+        _answer = NothingInTime;
 
         var (played, result) = await PlayAsync();
 
@@ -70,12 +68,50 @@ public sealed class OfflineFriendTests : IDisposable
     }
 
     [Theory]
-    [MemberData(nameof(SomethingIsThere))]
-    public async Task AServerThatOnlyRefusesTheWakeRequestStillPlays(Exception error)
+    [MemberData(nameof(FailsFast))]
+    public async Task AWakeRequestThatFailsFastChangesNothing(Exception error)
     {
         _answer = () => throw error;
 
         Assert.True((await PlayAsync()).Played);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.MethodNotAllowed)] // Bloom, old or new: that address is only for GET
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task AProxyThatSwallowsTheWakeRequestDoesNotStopTheMovie(HttpStatusCode status)
+    {
+        _secondAnswer = () => new HttpResponseMessage(status);
+
+        Assert.True((await PlayAsync()).Played);
+        Assert.Equal(["POST /Bloom/Peer/Wake", "HEAD /Bloom/Peer/Info"], _asked);
+    }
+
+    [Fact]
+    public async Task AFriendWhoStaysSilentOnBothAddressesIsOff()
+    {
+        _secondAnswer = NothingInTime;
+
+        Assert.False((await PlayAsync()).Played);
+        Assert.Equal(2, _asked.Count);
+    }
+
+    [Fact]
+    public async Task AFriendWhoAnswersInTimeIsAskedOnce()
+    {
+        Assert.True((await PlayAsync()).Played);
+        Assert.Equal(["POST /Bloom/Peer/Wake"], _asked);
+    }
+
+    [Fact]
+    public void AServerThatMayBeStartingHasAsLongAsAProxyHoldsARequest()
+    {
+        static double Limit(bool sleeps, int elapsed) => PeerClient.AnswerTimeout(sleeps, TimeSpan.FromSeconds(elapsed)).TotalSeconds;
+
+        Assert.Equal(90, Limit(false, 0));
+        Assert.Equal(30, Limit(false, 61)); // after a proxy gave up (504) at 60 seconds: 91 in all
+        Assert.Equal(30, Limit(false, 100)); // after minutes of "not ready": still a fair try
+        Assert.Equal(30, Limit(true, 0)); // Jellyfin goes on waiting after that one
     }
 
     [Theory]
@@ -93,31 +129,37 @@ public sealed class OfflineFriendTests : IDisposable
     [Fact]
     public async Task AServerThatWasStartingStillPlays()
     {
-        // It said "not ready", then closed for a moment, as Jellyfin does halfway through its start.
-        var answers = new Queue<Func<HttpResponseMessage>>([
-            () => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
-            () => throw new HttpRequestException(HttpRequestError.ConnectionError)
-        ]);
-        _answer = () => answers.Dequeue()();
+        Assert.True(await PlaysAfterAsync(HttpStatusCode.ServiceUnavailable));
+        Assert.True(await PlaysAfterAsync(HttpStatusCode.BadGateway));
 
-        Assert.True((await PlayAsync()).Played);
-        Assert.Empty(answers);
+        // The proxy waited in vain too: nobody heard from that server.
+        Assert.False(await PlaysAfterAsync(HttpStatusCode.GatewayTimeout));
+
+        async Task<bool> PlaysAfterAsync(HttpStatusCode notReady)
+        {
+            var answers = new Queue<Func<HttpResponseMessage>>([() => new HttpResponseMessage(notReady), NothingInTime]);
+            _answer = () => answers.Dequeue()();
+            var (played, _) = await PlayAsync();
+            Assert.Empty(answers);
+            return played;
+        }
     }
 
     [Fact]
     public async Task AFriendThatSleepsKeepsAllItsTime()
     {
         _store.UpdatePeer(Friend, p => p.Sleeps = true);
-        _answer = () => throw new TaskCanceledException();
+        _answer = NothingInTime;
 
         Assert.True((await PlayAsync()).Played);
         Assert.Equal([PeerClient.HttpClientName], _clients); // not the one that gives up on connecting
+        Assert.Equal(["POST /Bloom/Peer/Wake"], _asked);
     }
 
     [Fact]
     public async Task AnotherVersionStillPlaysUnlessTheFriendsWasPicked()
     {
-        _answer = () => throw new HttpRequestException(HttpRequestError.ConnectionError);
+        _answer = NothingInTime;
         _movie.Versions = 2;
 
         Assert.True((await PlayAsync()).Played);
@@ -127,16 +169,23 @@ public sealed class OfflineFriendTests : IDisposable
     [Fact]
     public async Task TheNextPlayAsksAgain()
     {
-        _answer = () => throw new HttpRequestException(HttpRequestError.ConnectionError);
+        _answer = NothingInTime;
         Assert.False((await PlayAsync()).Played);
 
         _answer = () => new HttpResponseMessage(HttpStatusCode.NoContent);
         Assert.True((await PlayAsync()).Played);
     }
 
+    /// <summary>The connection, or the answer, took too long.</summary>
+    private static HttpResponseMessage NothingInTime() => throw new TaskCanceledException();
+
     private async Task<(bool Played, IActionResult? Result)> PlayAsync(string? mediaSourceId = null)
     {
-        var client = new PeerClient(new Factory(this), ServerIdentity.CreateEphemeral(), NullLogger<PeerClient>.Instance);
+        var client = new PeerClient(new Factory(this), ServerIdentity.CreateEphemeral(), NullLogger<PeerClient>.Instance)
+        {
+            // No real wait. The one before the second request only ends when the wake request stays without an answer.
+            Delay = (wait, token) => wait == PeerClient.WakeConnectTimeout && _secondAnswer is null ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask
+        };
         var catalog = new CatalogService(_library, _store, null!, NullLogger<CatalogService>.Instance);
         var filter = new WakeFriendFilter(catalog, _store, new PeerWaker(client, NullLogger<PeerWaker>.Instance), _library);
 
@@ -170,10 +219,16 @@ public sealed class OfflineFriendTests : IDisposable
 
     private sealed class Handler(OfflineFriendTests test) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Assert.Equal("/Bloom/Peer/Wake", request.RequestUri!.AbsolutePath);
-            return Task.FromResult(test._answer());
+            test._asked.Add(request.Method + " " + request.RequestUri!.AbsolutePath);
+            if (test._secondAnswer is null || test._asked.Count > 1)
+            {
+                return (test._secondAnswer ?? test._answer)();
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException();
         }
     }
 

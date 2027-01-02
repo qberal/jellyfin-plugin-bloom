@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using Jellyfin.Plugin.Bloom.Models;
@@ -89,6 +91,24 @@ public sealed record TrackDetails(MediaStreamType Type, int Index, string? Codec
             })
             .ToList();
         return tracks.Count == 0 ? null : tracks;
+    }
+
+    /// <summary>
+    /// Sums up the audio and subtitle tracks inside a file. Two servers that find the same value know the same tracks,
+    /// with the same numbers: part of the protocol, so it cannot change.
+    /// </summary>
+    /// <param name="streams">All streams of the item.</param>
+    /// <returns>The value, or null when the tracks are not all known.</returns>
+    public static string? Fingerprint(IReadOnlyList<MediaStream> streams)
+    {
+        var tracks = (Export(streams) ?? []).Select(From).OfType<TrackDetails>().OrderBy(t => t.Index).ToList();
+        if (tracks.Count is 0 or >= MaxTracks || tracks.Count != streams.Count(s => !s.IsExternal && s.Type is MediaStreamType.Audio or MediaStreamType.Subtitle))
+        {
+            return null;
+        }
+
+        var text = string.Concat(tracks.Select(t => string.Create(CultureInfo.InvariantCulture, $"{t.Type}|{t.Index}|{t.Codec}|{t.Language}|{t.Title}|{t.Forced}|{t.HearingImpaired}\n")));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32];
     }
 
     /// <summary>

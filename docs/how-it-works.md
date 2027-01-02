@@ -41,6 +41,12 @@ of the file: resolution, codec, HDR, audio and subtitle tracks (kept in the `.nf
 will give them when it reads the file (the subtitle files next to the `.strm` first, then the streams of the file),
 because apps ask for a track by its number.
 
+To show a subtitle that is inside a friend's file, Jellyfin would read the whole file over the internet. Bloom asks
+the friend's server for it instead: its Jellyfin takes the subtitles out of the file on its own disk (two files at a
+time at most), and the result goes where your Jellyfin keeps the ones it extracts. Both servers first compare the list
+of tracks they know. If the lists differ, if the friend's file has changed since its last scan or if the friend has an
+older Bloom, your Jellyfin reads the file itself.
+
 After each library scan, Bloom groups the copies of the same movie or episode (matched by TMDB, IMDb or TVDB
 id, then compared by file size) using Jellyfin's own versions feature. A show spread across several folders (yours
 and a friend's, or two friends') is merged by Jellyfin itself: Bloom ticks *Automatically merge series that are
@@ -63,6 +69,7 @@ written without a title, so that Jellyfin fetches it.
 | `GET /Bloom/Peer/Catalog?library=&start=&limit=` | signature | a page of the catalog (with playback tokens) |
 | `GET /Bloom/Peer/Image/{id}/{type}` | signature | poster, backdrop, logo… |
 | `GET /Bloom/Peer/Subtitle/{id}/{index}` | signature | external subtitles |
+| `GET /Bloom/Peer/Track/{id}/{index}?tracks=&wait=` | signature | a subtitle inside the file (202: not ready yet, 409: not available) |
 | `GET /Bloom/Peer/Trickplay/{id}/{width}/{index}.jpg` | signature | an existing Jellyfin trickplay sheet for the shared video |
 | `GET /Bloom/Peer/Stream/{id}?p=&t=` | HMAC token | original file, with HTTP Range |
 | `POST /Bloom/Peer/Notify` | signature | "my catalog changed", or "I just started" |

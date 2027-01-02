@@ -27,7 +27,9 @@ namespace Jellyfin.Plugin.Bloom.Services;
 /// </summary>
 public sealed class CatalogService
 {
+    private const int MaxStuckBuilds = 3;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(5);
 
     private static readonly ImageType[] ExportedImages = [ImageType.Primary, ImageType.Backdrop, ImageType.Logo, ImageType.Thumb, ImageType.Banner];
 
@@ -36,6 +38,9 @@ public sealed class CatalogService
     private readonly IDbContextFactory<JellyfinDbContext> _dbProvider;
     private readonly ILogger<CatalogService> _logger;
     private readonly ConcurrentDictionary<(Guid LibraryId, string Type), CachedLibrary> _cache = new();
+    private readonly Dictionary<(Guid LibraryId, string Type), LibraryBuild> _builds = [];
+    private readonly ConcurrentDictionary<(Guid LibraryId, string Type), List<Task>> _running = new();
+    private int _changes;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CatalogService"/> class.
@@ -52,6 +57,9 @@ public sealed class CatalogService
         _logger = logger;
     }
 
+    /// <summary>Gets the clock that tells when a build is stuck.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     /// <summary>
     /// Maps a Jellyfin collection type to the federated one.
     /// </summary>
@@ -65,9 +73,9 @@ public sealed class CatalogService
     };
 
     /// <summary>
-    /// Drops cached catalogs (called when the library changes).
+    /// Outdates the catalogs built so far, and those being built (called when the library changes: for each item during a scan).
     /// </summary>
-    public void Invalidate() => _cache.Clear();
+    public void Invalidate() => Interlocked.Increment(ref _changes);
 
     /// <summary>
     /// Whether a path lies inside the folder where we materialize friends' items.
@@ -178,7 +186,7 @@ public sealed class CatalogService
     /// </summary>
     /// <param name="peer">Friend.</param>
     /// <returns>Libraries.</returns>
-    public List<CatalogLibrary> GetSharedLibraries(PeerRecord peer)
+    public async Task<List<CatalogLibrary>> GetSharedLibrariesAsync(PeerRecord peer)
     {
         var result = new List<CatalogLibrary>();
         foreach (var id in peer.SharedLibraryIds.Distinct())
@@ -191,24 +199,24 @@ public sealed class CatalogService
             var type = ToFederatedType(folder.CollectionType);
             if (folder.CollectionType is null)
             {
-                result.Add(DescribeCatalog(folder, "movies", $"{folder.Name} (Movies)", mixed: true));
-                result.Add(DescribeCatalog(folder, "tvshows", $"{folder.Name} (Shows)", mixed: true));
+                result.Add(await DescribeCatalogAsync(folder, "movies", $"{folder.Name} (Movies)", mixed: true).ConfigureAwait(false));
+                result.Add(await DescribeCatalogAsync(folder, "tvshows", $"{folder.Name} (Shows)", mixed: true).ConfigureAwait(false));
             }
             else if (type is not null)
             {
-                result.Add(DescribeCatalog(folder, type, folder.Name, mixed: false));
+                result.Add(await DescribeCatalogAsync(folder, type, folder.Name, mixed: false).ConfigureAwait(false));
             }
         }
 
         return result;
     }
 
-    private CatalogLibrary DescribeCatalog(CollectionFolder folder, string type, string name, bool mixed) => new()
+    private async Task<CatalogLibrary> DescribeCatalogAsync(CollectionFolder folder, string type, string name, bool mixed) => new()
     {
         Id = CatalogId(folder.Id, mixed ? type : null),
         Name = name,
         CollectionType = type,
-        ItemCount = GetLibrary(folder, type).Items.Count
+        ItemCount = (await GetLibraryAsync(folder, type).ConfigureAwait(false)).Items.Count
     };
 
     // Keep typed-library IDs unchanged. Mixed libraries use two stable, alphanumeric IDs understood by v1 importers.
@@ -262,7 +270,7 @@ public sealed class CatalogService
             return null;
         }
 
-        var library = GetLibrary(folder, type);
+        var library = await GetLibraryAsync(folder, type, nextPage: start > 0).ConfigureAwait(false);
         start = Math.Max(0, start);
         limit = Math.Clamp(limit, 1, 1000);
         var entries = library.Items.Skip(start).Take(limit).ToList();
@@ -337,17 +345,75 @@ public sealed class CatalogService
 
     private static string? FormatDate(DateTime? date) => date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-    private CachedLibrary GetLibrary(CollectionFolder folder, string type)
+    /// <summary>
+    /// The catalog of a library, built once for all the friends who ask for it at the same time: a change makes them all sync at once.
+    /// </summary>
+    private Task<CachedLibrary> GetLibraryAsync(CollectionFolder folder, string type, bool nextPage = false)
     {
         var key = (folder.Id, type);
-        if (_cache.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.BuiltAt < CacheTtl)
+
+        // A friend goes on reading the catalog it began, even if the library changed since. During a scan it changes
+        // faster than we build: each page would need its own build, and the friend wants pages of a single version.
+        if (nextPage && _cache.TryGetValue(key, out var cached) && IsRecent(cached))
         {
-            return cached;
+            return Task.FromResult(cached);
         }
 
-        var built = BuildLibrary(folder, type);
-        _cache[key] = built;
-        return built;
+        lock (_builds)
+        {
+            if (_builds.TryGetValue(key, out var last) && CanShare(last))
+            {
+                return last.Result.Task;
+            }
+
+            // On its own, not in this request: the others still get their answer if this friend gives up.
+            var build = _builds[key] = new LibraryBuild();
+            _ = Task.Run(() => RunBuildAsync(build, last?.Result.Task ?? Task.CompletedTask, folder, type));
+            return build.Result.Task;
+        }
+    }
+
+    // Everything that changed before a request must be in what it gets, and a failed build is tried again.
+    private bool CanShare(LibraryBuild build)
+    {
+        var result = build.Result.Task;
+        return (build.Changes is null || build.Changes == _changes)
+            && (!result.IsCompleted || (result.IsCompletedSuccessfully && IsRecent(result.Result)));
+    }
+
+    private static bool IsRecent(CachedLibrary library) => DateTime.UtcNow - library.BuiltAt < CacheTtl;
+
+    private async Task RunBuildAsync(LibraryBuild build, Task previous, CollectionFolder folder, string type)
+    {
+        try
+        {
+            // One at a time for a library, however often it changes: those who ask meanwhile share the next build.
+            await Task.WhenAny(previous).ConfigureAwait(false);
+            lock (_builds)
+            {
+                build.Changes = _changes;
+            }
+
+            // A drive that no longer answers can hold a build for ever. It is then left behind as a failed one, and what it
+            // may still find is not used. The next ones would hang there too: after a few, they fail at once until one ends.
+            var key = (folder.Id, type);
+            var running = _running.GetOrAdd(key, _ => []);
+            running.RemoveAll(t => t.IsCompleted);
+            if (running.Count >= MaxStuckBuilds)
+            {
+                throw new TimeoutException($"The catalog of {folder.Name} cannot be built: is its drive answering?");
+            }
+
+            var work = Task.Run(() => BuildLibrary(folder, type));
+            running.Add(work);
+            var built = await work.WaitAsync(StuckAfter, Clock).ConfigureAwait(false);
+            _cache[key] = built;
+            build.Result.SetResult(built);
+        }
+        catch (Exception ex)
+        {
+            build.Result.SetException(ex);
+        }
     }
 
     private CachedLibrary BuildLibrary(CollectionFolder folder, string type)
@@ -558,4 +624,13 @@ public sealed class CatalogService
     private sealed record CatalogEntry(Guid Id, CatalogItem Item, bool Playable);
 
     private sealed record CachedLibrary(DateTime BuiltAt, string Version, List<CatalogEntry> Items);
+
+    private sealed class LibraryBuild
+    {
+        // Those who wait go on in their own threads, not one after another in the one that built.
+        public TaskCompletionSource<CachedLibrary> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Value of _changes when it started, null while it waits for its turn.
+        public int? Changes { get; set; }
+    }
 }

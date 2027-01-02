@@ -226,7 +226,7 @@ public class PeerController : ControllerBase
             new CatalogLibrariesResponse
             {
                 ServerName = _store.GetDisplayName(),
-                Libraries = _catalog.GetSharedLibraries(verified.Peer),
+                Libraries = await _catalog.GetSharedLibrariesAsync(verified.Peer).ConfigureAwait(false),
                 Sleeps = _store.Snapshot().Settings.SleepsWhenIdle,
                 IntroTag = OwnIntro() is null ? null : _store.Snapshot().Settings.IntroTag
             },

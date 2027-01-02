@@ -107,13 +107,37 @@ public class LibraryFilterController : ControllerBase
         query.EnableTotalRecordCount = false;
         query.DtoOptions = DtoOptions.StoredColumnsOnly;
 
-        var items = parentId is Guid id && _libraryManager.GetItemById(id) is Folder folder
+        var folders = LibraryFolders.Of(parentId, types, _libraryManager, _catalog, _store);
+        var items = folders is not null ? []
+            : parentId is Guid id && _libraryManager.GetItemById(id) is Folder folder
             ? _libraryManager.GetItemList(query, [folder])
             : _libraryManager.GetItemList(query);
 
         var hasLocal = false;
         var hasOtherTags = false;
         var peerItems = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        if (folders is not null)
+        {
+            foreach (var peerId in folders.FriendIds.Where(peerId => folders.HoldFriends(user, peerId)))
+            {
+                peerItems[peerId] = null;
+            }
+
+            // Ours only count next to a friend's.
+            hasLocal = peerItems.Count > 0 && folders.HoldOurs(user);
+            foreach (var tag in folders.Tags(user).Where(tag => !SourceTags.IsLocalTag(tag)))
+            {
+                if (SourceTags.TryExtractFriendName(tag, out _))
+                {
+                    hiddenTags.Add(tag);
+                }
+                else
+                {
+                    hasOtherTags = true;
+                }
+            }
+        }
 
         foreach (var item in items)
         {

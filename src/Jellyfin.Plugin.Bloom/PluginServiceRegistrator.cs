@@ -9,6 +9,7 @@ using Jellyfin.Plugin.Bloom.Services;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
@@ -58,6 +59,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             });
         serviceCollection.AddSingleton<FriendVideoInfo>();
         serviceCollection.AddSingleton<FriendTrickplay>();
+        serviceCollection.AddSingleton<FriendTracks>();
+        ServiceFront<ISubtitleEncoder>.Register(serviceCollection, (sp, _, method, args) => sp.GetRequiredService<FriendTracks>().BeforeSubtitle(method, args));
+        ServiceFront<IAttachmentExtractor>.Register(serviceCollection, (sp, own, method, args) => sp.GetRequiredService<FriendTracks>().BeforeFont(own, method, args));
         serviceCollection.AddSingleton<SharedCopies>();
         serviceCollection.AddSingleton<FriendAccess>();
         serviceCollection.AddScoped<IEventConsumer<UserCreatedEventArgs>, FriendAccessForNewUsers>();

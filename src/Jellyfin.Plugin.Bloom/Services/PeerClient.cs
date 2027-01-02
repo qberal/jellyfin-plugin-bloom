@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -51,6 +52,21 @@ public sealed record PeerEndpoint(string Id, string Url, string PublicKey)
 }
 
 /// <summary>
+/// What came out of waking a friend's server.
+/// </summary>
+public enum WakeResult
+{
+    /// <summary>It answered.</summary>
+    Up,
+
+    /// <summary>It failed fast, or gave a sign of life but no proper answer: playing may still work.</summary>
+    Unsure,
+
+    /// <summary>We waited, and nothing answered at its address.</summary>
+    NoAnswer
+}
+
+/// <summary>
 /// Sends signed requests to friend servers and checks their signed answers.
 /// </summary>
 public sealed class PeerClient
@@ -61,6 +77,24 @@ public sealed class PeerClient
     /// </summary>
     public const string HttpClientName = "Bloom";
 
+    /// <summary>
+    /// Name of the HTTP client that wakes the friends who do not sleep: the same, but it gives up sooner on a server
+    /// it cannot connect to (<see cref="WakeConnectTimeout"/>).
+    /// </summary>
+    public const string WakeHttpClientName = "BloomWake";
+
+    /// <summary>
+    /// How long connecting to a server that should be up may take. On a bad line, a lost packet is sent again after
+    /// 1 then 3 seconds. Jellyfin, which reads the movie next, does not wait longer either.
+    /// </summary>
+    public static readonly TimeSpan WakeConnectTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// When to ask a friend who stays silent for a second address. Later than <see cref="WakeConnectTimeout"/>, so that
+    /// a server that is off is never asked twice: an abandoned connection would hold up the next play.
+    /// </summary>
+    internal static readonly TimeSpan SecondRequestDelay = WakeConnectTimeout + TimeSpan.FromSeconds(1);
+
     private static readonly TimeSpan IdentityTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>A catalog page of 500 items is a few MB: anything much bigger is not a real answer.</summary>
@@ -68,6 +102,13 @@ public sealed class PeerClient
 
     private static readonly TimeSpan JsonTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan WakeTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a server that accepts connections may stay silent, in all, for a friend who did not say that it sleeps:
+    /// it may still be starting behind a proxy. This is <see cref="WakeTimeout"/>, then the 60 seconds for which nginx
+    /// or Sablier would hold Jellyfin's own request for the movie.
+    /// </summary>
+    private static readonly TimeSpan SilenceTimeout = TimeSpan.FromSeconds(90);
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ServerIdentity _identity;
@@ -85,6 +126,9 @@ public sealed class PeerClient
         _identity = identity;
         _logger = logger;
     }
+
+    /// <summary>Gets what waits while waking a friend (replaced in tests).</summary>
+    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 
     /// <summary>
     /// Joins a base URL and an absolute path.
@@ -261,34 +305,76 @@ public sealed class PeerClient
     /// </summary>
     /// <param name="peer">Friend.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Whether the friend's server is up.</returns>
-    public async Task<bool> WakeAsync(PeerEndpoint peer, CancellationToken cancellationToken)
+    /// <returns>Whether the friend's server is up, or at least there.</returns>
+    public async Task<WakeResult> WakeAsync(PeerRecord peer, CancellationToken cancellationToken)
     {
-        var client = _httpClientFactory.CreateClient(HttpClientName);
+        var endpoint = PeerEndpoint.From(peer);
+        var client = _httpClientFactory.CreateClient(peer.Sleeps ? HttpClientName : WakeHttpClientName);
+        var started = Stopwatch.GetTimestamp();
+        var starting = false;
         try
         {
             using var response = await Waking.SendAsync(
                 async token =>
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    timeout.CancelAfter(WakeTimeout);
-                    using var request = new HttpRequestMessage(HttpMethod.Post, Combine(peer.Url, "/Bloom/Peer/Wake")) { Content = new ByteArrayContent([]) };
-                    return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                    timeout.CancelAfter(AnswerTimeout(peer.Sleeps, Stopwatch.GetElapsedTime(started)));
+                    try
+                    {
+                        var wake = AskAsync(client, HttpMethod.Post, Combine(peer.Url, "/Bloom/Peer/Wake"), timeout.Token);
+                        if (peer.Sleeps || await Task.WhenAny(wake, Delay(SecondRequestDelay, timeout.Token)).ConfigureAwait(false) == wake)
+                        {
+                            return await wake.ConfigureAwait(false);
+                        }
+
+                        // Connected, but silent. A proxy may swallow this request only, or the connection may be an
+                        // old one to a machine now off: asking for something else on another connection tells.
+                        var info = AskAsync(client, HttpMethod.Head, Combine(peer.Url, "/Bloom/Peer/Info"), timeout.Token);
+                        return await (await Task.WhenAny(wake, info).ConfigureAwait(false)).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        // Stops the request that is still waiting, if any.
+                        await timeout.CancelAsync().ConfigureAwait(false);
+                    }
                 },
                 Waking.Budget,
                 cancellationToken,
-                (status, wait) => LogWaking(peer, status, wait)).ConfigureAwait(false);
-            return !Waking.IsWaking(response.StatusCode);
+                (status, wait) =>
+                {
+                    // A proxy that gave up waiting does not know more than we do.
+                    starting |= status != HttpStatusCode.GatewayTimeout;
+                    LogWaking(endpoint, status, wait);
+                },
+                Delay).ConfigureAwait(false);
+            return Waking.IsWaking(response.StatusCode) ? WakeResult.Unsure : WakeResult.Up;
         }
         catch (HttpRequestException ex)
         {
+            // Jellyfin will fail as fast, or may even play: it does not mind an expired certificate, and some apps
+            // read the movie from the friend themselves.
             _logger.LogDebug(ex, "Bloom: {Url} unreachable", peer.Url);
-            return false;
+            return WakeResult.Unsure;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return starting ? WakeResult.Unsure : WakeResult.NoAnswer;
         }
+    }
+
+    /// <summary>
+    /// How long one try at waking a friend may take.
+    /// </summary>
+    /// <param name="sleeps">Whether the friend says its server sleeps when idle.</param>
+    /// <param name="elapsed">Time since the first try.</param>
+    /// <returns>The limit.</returns>
+    internal static TimeSpan AnswerTimeout(bool sleeps, TimeSpan elapsed)
+        => sleeps || SilenceTimeout - elapsed < WakeTimeout ? WakeTimeout : SilenceTimeout - elapsed;
+
+    private static async Task<HttpResponseMessage> AskAsync(HttpClient client, HttpMethod method, string url, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, url) { Content = method == HttpMethod.Post ? new ByteArrayContent([]) : null };
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
     }
 
     internal static string DescribeError(HttpStatusCode status, byte[] body)

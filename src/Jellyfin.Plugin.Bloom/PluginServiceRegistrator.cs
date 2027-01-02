@@ -39,6 +39,15 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
                 AllowAutoRedirect = false,
                 AutomaticDecompression = DecompressionMethods.All
             });
+        serviceCollection.AddHttpClient(PeerClient.WakeHttpClientName, client =>
+            {
+                client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Jellyfin-Bloom", typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "0"));
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                ConnectTimeout = PeerClient.WakeConnectTimeout
+            });
         serviceCollection.AddSingleton<CatalogService>();
         serviceCollection.AddSingleton<LibraryIntegration>();
         serviceCollection.AddSingleton<SyncService>();

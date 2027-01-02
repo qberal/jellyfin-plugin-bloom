@@ -17,7 +17,7 @@ public sealed class PeerWaker
 {
     private readonly PeerClient _client;
     private readonly ILogger<PeerWaker> _logger;
-    private readonly ConcurrentDictionary<string, Lazy<Task<bool>>> _waking = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<WakeResult>>> _waking = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PeerWaker"/> class.
@@ -37,30 +37,29 @@ public sealed class PeerWaker
     /// </summary>
     /// <param name="peer">Friend.</param>
     /// <param name="cancellationToken">Stops waiting (the wake-up itself goes on).</param>
-    /// <returns>Whether the friend's server is up.</returns>
-    public async Task<bool> WaitUpAsync(PeerRecord peer, CancellationToken cancellationToken)
+    /// <returns>Whether the friend's server is up, or at least there.</returns>
+    public async Task<WakeResult> WaitUpAsync(PeerRecord peer, CancellationToken cancellationToken)
     {
-        var endpoint = PeerEndpoint.From(peer);
-        var lazy = _waking.GetOrAdd(peer.Id, _ => new Lazy<Task<bool>>(() => WakeAsync(endpoint)));
+        var lazy = _waking.GetOrAdd(peer.Id, _ => new Lazy<Task<WakeResult>>(() => WakeAsync(peer)));
         var task = lazy.Value;
-        _ = task.ContinueWith(_ => _waking.TryRemove(new KeyValuePair<string, Lazy<Task<bool>>>(peer.Id, lazy)), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        _ = task.ContinueWith(_ => _waking.TryRemove(new KeyValuePair<string, Lazy<Task<WakeResult>>>(peer.Id, lazy)), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<bool> WakeAsync(PeerEndpoint peer)
+    private async Task<WakeResult> WakeAsync(PeerRecord peer)
     {
         var started = Stopwatch.GetTimestamp();
-        var up = await _client.WakeAsync(peer, CancellationToken.None).ConfigureAwait(false);
+        var result = await _client.WakeAsync(peer, CancellationToken.None).ConfigureAwait(false);
         var elapsed = Stopwatch.GetElapsedTime(started);
-        if (up && elapsed > TimeSpan.FromSeconds(3))
+        if (result == WakeResult.Up && elapsed > TimeSpan.FromSeconds(3))
         {
             _logger.LogInformation("Bloom: {Url} was asleep, it woke up in {Seconds:0}s", peer.Url, elapsed.TotalSeconds);
         }
-        else if (!up)
+        else if (result != WakeResult.Up)
         {
             _logger.LogWarning("Bloom: {Url} is not answering, playback will probably fail", peer.Url);
         }
 
-        return up;
+        return result;
     }
 }

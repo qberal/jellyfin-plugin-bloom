@@ -2,6 +2,8 @@ using System;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Bloom.Services;
 using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 
@@ -11,6 +13,8 @@ namespace Jellyfin.Plugin.Bloom.Api;
 /// Before playing, apps ask Jellyfin how to play the item (<c>/Items/{id}/PlaybackInfo</c>), and Jellyfin reads a
 /// friend's .strm stream right then. When the item is a friend's, this filter first makes sure the friend's server is
 /// up, waking it if it sleeps when idle: the app shows its loading spinner meanwhile, instead of a playback error.
+/// When nothing answers, the app gets its error right away: Jellyfin would try to read the stream, for a long time or
+/// forever, then offer it all the same.
 /// </summary>
 public sealed class WakeFriendFilter : IAsyncActionFilter
 {
@@ -40,10 +44,35 @@ public sealed class WakeFriendFilter : IAsyncActionFilter
         if (context.ActionDescriptor is ControllerActionDescriptor { ControllerName: "MediaInfo", ActionName: "GetPlaybackInfo" or "GetPostedPlaybackInfo" }
             && _store.FindPeer(_catalog.PeerIdOf(PlayedPath(context))) is { Enabled: true, RevokedByPeer: false } peer)
         {
-            await _waker.WaitUpAsync(peer, context.HttpContext.RequestAborted).ConfigureAwait(false);
+            var result = await _waker.WaitUpAsync(peer, context.HttpContext.RequestAborted).ConfigureAwait(false);
+
+            // A server that sleeps may still be starting: Jellyfin goes on waiting for it.
+            if (result == WakeResult.NoAnswer && !peer.Sleeps && !OffersOtherVersions(context))
+            {
+                context.Result = new StatusCodeResult(StatusCodes.Status502BadGateway);
+                return;
+            }
         }
 
         await next().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether the app may play another version than the friend's: when it did not pick one, Jellyfin gives it them all,
+    /// ours included.
+    /// </summary>
+    private bool OffersOtherVersions(ActionExecutingContext context)
+    {
+        var args = context.ActionArguments;
+        var picked = args.TryGetValue("mediaSourceId", out var query) ? query as string : null;
+        if (picked is null && args.TryGetValue("playbackInfoDto", out var dto) && dto is not null)
+        {
+            picked = dto.GetType().GetProperty("MediaSourceId")?.GetValue(dto) as string;
+        }
+
+        return string.IsNullOrWhiteSpace(picked)
+            && args.TryGetValue("itemId", out var item) && item is Guid itemId
+            && _libraryManager.GetItemById(itemId)?.GetMediaSources(false).Count > 1;
     }
 
     /// <summary>

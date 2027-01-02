@@ -59,6 +59,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             });
         serviceCollection.AddSingleton<FriendVideoInfo>();
         serviceCollection.AddSingleton<FriendTrickplay>();
+        serviceCollection.AddSingleton<SharedTracks>();
+        serviceCollection.AddSingleton<FriendSubtitles>();
         serviceCollection.AddSingleton<FriendTracks>();
         ServiceFront<ISubtitleEncoder>.Register(serviceCollection, (sp, _, method, args) => sp.GetRequiredService<FriendTracks>().BeforeSubtitle(method, args));
         ServiceFront<IAttachmentExtractor>.Register(serviceCollection, (sp, own, method, args) => sp.GetRequiredService<FriendTracks>().BeforeFont(own, method, args));

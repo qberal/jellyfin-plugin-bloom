@@ -43,6 +43,12 @@ de l'ami dit du fichier : résolution, codec, HDR, pistes audio et sous-titres (
 reçoit le numéro que Jellyfin lui donnera en lisant le fichier (d'abord les sous-titres à côté du `.strm`, puis les
 pistes du fichier), car les applications demandent une piste par son numéro.
 
+Pour afficher un sous-titre contenu dans le fichier d'un ami, Jellyfin lirait tout le fichier à travers internet. Bloom
+le demande plutôt au serveur de l'ami : son Jellyfin sort les sous-titres du fichier sur son propre disque (deux
+fichiers à la fois au plus), et le résultat va là où votre Jellyfin garde ceux qu'il extrait. Les deux serveurs
+comparent d'abord la liste des pistes qu'ils connaissent. Si elles diffèrent, si le fichier de l'ami a changé depuis sa
+dernière analyse ou si l'ami a un Bloom plus ancien, votre Jellyfin lit le fichier lui-même.
+
 Après chaque analyse de bibliothèque, Bloom regroupe les copies d'un même film ou épisode (reconnues par
 identifiant TMDB, IMDb ou TVDB, puis comparées par taille de fichier) avec la fonction « versions » de Jellyfin.
 Une série répartie dans plusieurs dossiers (le vôtre et celui d'un ami, ou ceux de deux amis) est fusionnée par
@@ -66,6 +72,7 @@ fichier (« Serie.S01E02.1080p.WEB-DL ») est écrit sans titre, pour que Jellyf
 | `GET /Bloom/Peer/Catalog?library=&start=&limit=` | signature | une page du catalogue (avec les jetons de lecture) |
 | `GET /Bloom/Peer/Image/{id}/{type}` | signature | affiche, fond, logo… |
 | `GET /Bloom/Peer/Subtitle/{id}/{index}` | signature | sous-titres externes |
+| `GET /Bloom/Peer/Track/{id}/{index}?tracks=&wait=` | signature | un sous-titre contenu dans le fichier (202 : pas encore prêt, 409 : indisponible) |
 | `GET /Bloom/Peer/Trickplay/{id}/{width}/{index}.jpg` | signature | une planche d'aperçus déjà générée par Jellyfin pour la vidéo partagée |
 | `GET /Bloom/Peer/Stream/{id}?p=&t=` | jeton HMAC | fichier original, avec HTTP Range |
 | `POST /Bloom/Peer/Notify` | signature | « mon catalogue a changé », ou « je viens de démarrer » |

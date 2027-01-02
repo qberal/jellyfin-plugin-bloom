@@ -319,6 +319,34 @@ public class PeerController : ControllerBase
         return PhysicalFile(stream.Path, MediaTypeNames.Application.Octet);
     }
 
+    /// <summary>
+    /// Returns a subtitle that is inside the file of a shared item, once taken out of it.
+    /// </summary>
+    /// <param name="itemId">Item id.</param>
+    /// <param name="index">Position of the track in the file.</param>
+    /// <param name="tracks">What the friend knows of the tracks (<see cref="TrackDetails.Fingerprint"/>).</param>
+    /// <param name="wait">How many seconds the friend waits for an answer.</param>
+    /// <param name="sharedTracks">Takes the tracks out of the files.</param>
+    /// <returns>The subtitle, 202 when it is not ready yet, or 409 when the friend has to do without: 404 is what an older
+    /// Bloom answers.</returns>
+    [HttpGet("Track/{itemId}/{index}")]
+    public async Task<ActionResult> Track([FromRoute] Guid itemId, [FromRoute] int index, [FromQuery] string? tracks, [FromQuery] int wait, [FromServices] SharedTracks sharedTracks)
+    {
+        var verified = await VerifyFromPeerAsync().ConfigureAwait(false);
+        if (verified.Error is not null)
+        {
+            return verified.Error;
+        }
+
+        if (_libraryManager.GetItemById(itemId) is not Video video || !_catalog.IsItemShared(verified.Peer!, video))
+        {
+            return Conflict();
+        }
+
+        var (ready, path) = await sharedTracks.GetAsync(video, index, tracks, TimeSpan.FromSeconds(wait), HttpContext.RequestAborted).ConfigureAwait(false);
+        return !ready ? StatusCode(StatusCodes.Status202Accepted) : path is null ? Conflict() : PhysicalFile(path, MediaTypeNames.Application.Octet);
+    }
+
     /// <summary>Serves a native Jellyfin trickplay sheet for a shared video.</summary>
     /// <param name="itemId">Remote media version's item id.</param>
     /// <param name="width">Thumbnail width.</param>

@@ -164,11 +164,12 @@ public sealed class PeerClient
     /// <param name="peer">Friend.</param>
     /// <param name="pathAndQuery">Path and query.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="budget">How long to wait for a server that is starting, if not <see cref="Waking.Budget"/>.</param>
     /// <returns>The response.</returns>
-    public Task<HttpResponseMessage> GetRawAsync(PeerEndpoint peer, string pathAndQuery, CancellationToken cancellationToken)
+    public Task<HttpResponseMessage> GetRawAsync(PeerEndpoint peer, string pathAndQuery, CancellationToken cancellationToken, TimeSpan? budget = null)
         => Waking.SendAsync(
             token => SendSignedAsync(peer, HttpMethod.Get, pathAndQuery, [], FedProtocol.RandomToken(18), HttpCompletionOption.ResponseHeadersRead, token),
-            Waking.Budget,
+            budget ?? Waking.Budget,
             cancellationToken,
             (status, wait) => LogWaking(peer, status, wait));
 

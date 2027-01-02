@@ -2,6 +2,7 @@ using System.Reflection;
 using Jellyfin.Plugin.Bloom.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Model.Dto;
@@ -28,6 +29,7 @@ public sealed class FriendTracksTests : IDisposable
     private readonly FriendTracks _tracks;
     private readonly IAttachmentExtractor _extractor;
     private readonly FontsStub _fonts;
+    private readonly string _subtitleOnDisk;
 
     public FriendTracksTests()
     {
@@ -45,7 +47,12 @@ public sealed class FriendTracksTests : IDisposable
 
         _extractor = DispatchProxy.Create<IAttachmentExtractor, FontsStub>();
         _fonts = (FontsStub)_extractor;
-        _tracks = new FriendTracks(new CatalogService(library, store, null!, NullLogger<CatalogService>.Instance), library, sources, NullLogger<FriendTracks>.Instance);
+        // Nobody to ask: the friend is not in the store.
+        var catalog = new CatalogService(library, store, null!, NullLogger<CatalogService>.Instance);
+        var extracted = DispatchProxy.Create<IPathManager, JellyfinStub>();
+        ((JellyfinStub)extracted).Extracted = _root;
+        _subtitleOnDisk = Path.Combine(_root, _movie.Id.ToString("N"), Subtitle + ".ass");
+        _tracks = new FriendTracks(catalog, library, sources, new FriendSubtitles(catalog, store, null!, extracted, NullLogger<FriendSubtitles>.Instance), NullLogger<FriendTracks>.Instance);
     }
 
     public void Dispose()
@@ -57,9 +64,9 @@ public sealed class FriendTracksTests : IDisposable
     }
 
     [Fact]
-    public void SubtitleOfAMovieBeingPlayedIsNotAnalysedAgain()
+    public async Task SubtitleOfAMovieBeingPlayedIsNotAnalysedAgain()
     {
-        var item = AskSubtitle(_movie, _movie);
+        var item = await AskSubtitleAsync(_movie, _movie);
 
         // What Jellyfin checks to decide whether to analyse a file.
         Assert.False(item.Path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase));
@@ -72,47 +79,90 @@ public sealed class FriendTracksTests : IDisposable
     }
 
     [Fact]
-    public void OurOwnMoviesAreLeftToJellyfin()
+    public async Task OurOwnMoviesAreLeftToJellyfin()
     {
         _jellyfin.SourcesAsked = () => Assert.Fail("Nothing to look up");
 
-        Assert.Same(_ours, AskSubtitle(_ours, _ours));
+        Assert.Same(_ours, await AskSubtitleAsync(_ours, _ours));
         Assert.Same(_ours, AskFont(_ours, _ours).Item);
         Assert.Equal(0, _fonts.Extractions);
     }
 
     [Fact]
-    public void FileThatWasNeverAnalysedIsAnalysed()
+    public async Task FileThatWasNeverAnalysedIsAnalysed()
     {
         // What Bloom gives Jellyfin from the friend's catalog.
         _jellyfin.Sources[0].MediaStreams.First(s => s.Type == MediaStreamType.Video).TimeBase = null;
 
-        Assert.Same(_movie, AskSubtitle(_movie, _movie));
+        Assert.Same(_movie, await AskSubtitleAsync(_movie, _movie));
         Assert.Same(_movie, AskFont(_movie, _movie).Item);
     }
 
     [Fact]
-    public void FileAnalysedLongAgoIsAnalysedAgain()
+    public async Task FileAnalysedLongAgoIsAnalysedAgain()
     {
         _movie.DateLastRefreshed = DateTime.UtcNow.AddHours(-25);
 
-        Assert.Same(_movie, AskSubtitle(_movie, _movie));
+        Assert.Same(_movie, await AskSubtitleAsync(_movie, _movie));
         Assert.Same(_movie, AskFont(_movie, _movie).Item);
     }
 
     [Fact]
-    public void VersionsAreNotMixedUp()
+    public async Task VersionsAreNotMixedUp()
     {
         // The app plays another version of the movie it shows.
-        var source = Assert.Single(AskSubtitle(_movie, _otherVersion).GetMediaSources(false));
+        var source = Assert.Single((await AskSubtitleAsync(_movie, _otherVersion)).GetMediaSources(false));
         Assert.Equal(_otherVersion.Id.ToString("N"), source.Id);
 
         // That one was never analysed, even if the first one was.
         _otherVersion.DateLastRefreshed = default;
-        Assert.Same(_movie, AskSubtitle(_movie, _otherVersion));
+        Assert.Same(_movie, await AskSubtitleAsync(_movie, _otherVersion));
 
         // A friend's version of one of our movies.
-        Assert.Single(AskSubtitle(_ours, _movie).GetMediaSources(false));
+        Assert.Single((await AskSubtitleAsync(_ours, _movie)).GetMediaSources(false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SubtitleFromTheFriendIsAllThatJellyfinLooksFor(bool analysed)
+    {
+        // Got earlier from the friend's server, which has another subtitle in the same file that we never asked for.
+        _jellyfin.Sources[0].MediaStreams = [.. _jellyfin.Sources[0].MediaStreams, new() { Type = MediaStreamType.Subtitle, Index = 4, Codec = "subrip", SupportsExternalStream = true }];
+        _movie.DateLastRefreshed = analysed ? DateTime.UtcNow : default;
+        Save(TrackDetails.Fingerprint(_jellyfin.Sources[0].MediaStreams)!);
+
+        var source = Assert.Single((await AskSubtitleAsync(_movie, _movie)).GetMediaSources(false));
+
+        // Jellyfin would otherwise read the friend's whole file for the other one. It still counts it.
+        Assert.Equal([Subtitle], source.MediaStreams.Where(s => s is { Type: MediaStreamType.Subtitle, IsExternal: false, SupportsExternalStream: true }).Select(s => s.Index));
+        Assert.Equal(5, source.MediaStreams.Count);
+    }
+
+    [Fact]
+    public async Task SubtitleToBurnIsTheSame()
+    {
+        Save(TrackDetails.Fingerprint(_jellyfin.Sources[0].MediaStreams)!);
+        var playing = Source(_movie);
+        object?[] args = [playing.MediaStreams[3], playing, CancellationToken.None];
+
+        await _tracks.BeforeSubtitle(nameof(ISubtitleEncoder.GetSubtitleFilePath), args)!;
+
+        // Not what the player uses: it is left as it is.
+        Assert.Same(_jellyfin.Sources[0], args[1]);
+        Assert.Same(_jellyfin.Sources[0].MediaStreams[3], args[0]);
+        Assert.True(playing.MediaStreams[0].SupportsExternalStream);
+    }
+
+    [Fact]
+    public void SubtitleToBurnIsLeftToJellyfinWhenTheTracksChanged()
+    {
+        var playing = Source(_movie);
+        playing.MediaStreams[3].Language = "eng";
+        object?[] args = [playing.MediaStreams[3], playing, CancellationToken.None];
+
+        Assert.Null(_tracks.BeforeSubtitle(nameof(ISubtitleEncoder.GetSubtitleFilePath), args));
+        Assert.Same(playing, args[1]);
     }
 
     [Theory]
@@ -174,19 +224,26 @@ public sealed class FriendTracksTests : IDisposable
         Protocol = movie.IsShortcut ? MediaProtocol.Http : MediaProtocol.File,
         MediaStreams =
         [
-            new() { Type = MediaStreamType.Subtitle, Index = 0, IsExternal = true, Codec = "subrip", Path = "/friend/Dune.eng.srt" },
+            new() { Type = MediaStreamType.Subtitle, Index = 0, IsExternal = true, Codec = "subrip", Path = "/friend/Dune.eng.srt", SupportsExternalStream = true },
             new() { Type = MediaStreamType.Video, Index = 1, Codec = "hevc", TimeBase = "1/1000" },
             new() { Type = MediaStreamType.Audio, Index = 2, Codec = "eac3", Language = "eng" },
-            new() { Type = MediaStreamType.Subtitle, Index = Subtitle, Codec = "ass", Language = "fre" }
+            new() { Type = MediaStreamType.Subtitle, Index = Subtitle, Codec = "ass", Language = "fre", SupportsExternalStream = true }
         ],
         MediaAttachments = [new() { Index = Font, FileName = "font.ttf", Codec = "ttf" }]
     };
 
-    private BaseItem AskSubtitle(Movie item, Movie version)
+    private async Task<BaseItem> AskSubtitleAsync(Movie item, Movie version)
     {
         object?[] args = [item, version.Id.ToString("N"), Subtitle, "vtt", 0L, 0L, false, CancellationToken.None];
-        Assert.Null(_tracks.BeforeSubtitle(nameof(ISubtitleEncoder.GetSubtitles), args));
+        await (_tracks.BeforeSubtitle(nameof(ISubtitleEncoder.GetSubtitles), args) ?? Task.CompletedTask);
         return (BaseItem)args[0]!;
+    }
+
+    private void Save(string tracks)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_subtitleOnDisk)!);
+        File.WriteAllText(_subtitleOnDisk, "subtitle");
+        File.WriteAllText(_subtitleOnDisk + ".bloom", tracks);
     }
 
     private (BaseItem Item, Task? Before) AskFont(Movie item, Movie version)
@@ -204,11 +261,18 @@ public sealed class FriendTracksTests : IDisposable
 
         public Action? SourcesAsked { get; set; }
 
+        public string Extracted { get; set; } = string.Empty;
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod?.Name == nameof(ILibraryManager.GetItemById))
             {
                 return Movies.FirstOrDefault(m => m.Id == (Guid)args![0]!);
+            }
+
+            if (targetMethod?.Name == nameof(IPathManager.GetSubtitlePath))
+            {
+                return Path.Combine(Extracted, (string)args![0]!, $"{args[1]}{args[2]}");
             }
 
             Assert.Equal(nameof(IMediaSourceManager.GetStaticMediaSources), targetMethod?.Name);

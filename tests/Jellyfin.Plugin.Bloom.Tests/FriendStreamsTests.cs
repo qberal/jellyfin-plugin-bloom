@@ -89,6 +89,52 @@ public sealed class FriendStreamsTests
     }
 
     [Fact]
+    public void BothServersSumUpTheTracksTheSameWay()
+    {
+        // Never changes: friends with another version of Bloom compare it with theirs.
+        var friends = TrackDetails.Fingerprint(Probed());
+        Assert.Equal("8c4688dd05c20b45f1cbe9b71500fe73", friends);
+
+        // From their catalog, with our own subtitle files next to the .strm.
+        Assert.Equal(friends, TrackDetails.Fingerprint(Transfer(Item(Probed())).ToStreams([Stream(0, MediaStreamType.Subtitle, "subrip", "deu", external: true)], EmbeddedSubtitleOptions.AllowAll)));
+
+        // Once analysed by our Jellyfin: no subtitle file at all, and what only Jellyfin finds.
+        var analysed = Probed().Skip(2).ToList();
+        analysed.ForEach(s => (s.Index, s.TimeBase, s.BitRate) = (s.Index - 2, "1/1000", 1000));
+        Assert.Equal(friends, TrackDetails.Fingerprint(analysed));
+    }
+
+    [Fact]
+    public void TracksThatDifferAreNoticed()
+    {
+        var friends = TrackDetails.Fingerprint(Probed());
+        Action<List<MediaStream>>[] changes =
+        [
+            s => (s[5].Language, s[6].Language) = (s[6].Language, s[5].Language),
+            s => s[5].IsForced = false,
+            s => s[6].Title = "SDH",
+            s => s[6].Codec = "subrip",
+            s => s[6].Type = MediaStreamType.Audio,
+            s => s.RemoveAt(4),
+            s => s.RemoveAt(6),
+            s => s.RemoveAll(t => t.Index == 1),
+            s => s.Add(Stream(7, MediaStreamType.Subtitle, "subrip", "fra"))
+        ];
+        foreach (var change in changes)
+        {
+            var streams = Probed();
+            change(streams);
+            Assert.NotEqual(friends, TrackDetails.Fingerprint(streams));
+        }
+
+        // Tracks that we do not know all of.
+        Assert.Null(TrackDetails.Fingerprint([]));
+        Assert.Null(TrackDetails.Fingerprint([Stream(0, MediaStreamType.Video, "hevc"), Stream(1, MediaStreamType.Subtitle, "subrip", external: true)]));
+        Assert.Null(TrackDetails.Fingerprint([.. Probed(), .. Enumerable.Range(7, TrackDetails.MaxTracks).Select(i => Stream(i, MediaStreamType.Subtitle, "subrip"))]));
+        Assert.Null(TrackDetails.Fingerprint([.. Probed(), Stream(TrackDetails.MaxIndex + 3, MediaStreamType.Subtitle, "subrip")]));
+    }
+
+    [Fact]
     public void ThePlaceOfTheVideoInTheFileIsKept()
     {
         List<MediaStream> friend = [Stream(0, MediaStreamType.Audio, "aac", "eng"), Stream(1, MediaStreamType.Video, "h264"), Stream(2, MediaStreamType.Audio, "aac", "fra")];

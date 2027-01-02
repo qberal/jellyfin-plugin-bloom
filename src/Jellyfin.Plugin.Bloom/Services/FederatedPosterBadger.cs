@@ -131,12 +131,6 @@ public sealed class FederatedPosterBadger
     /// <returns>A task.</returns>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        var badgesEnabled = _store.Snapshot().Settings.BadgePosters;
-        if (!badgesEnabled && !Directory.Exists(_paths.PlaceholderPostersDir))
-        {
-            return;
-        }
-
         var items = _libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Season, BaseItemKind.Episode],
@@ -152,6 +146,14 @@ public sealed class FederatedPosterBadger
                 EnableUserData = false
             }
         });
+
+        await MeasureArrivedImagesAsync(items, cancellationToken).ConfigureAwait(false);
+
+        var badgesEnabled = _store.Snapshot().Settings.BadgePosters;
+        if (!badgesEnabled && !Directory.Exists(_paths.PlaceholderPostersDir))
+        {
+            return;
+        }
 
         var (ownedSeriesIds, ownedSeriesKeys) = CollectOwnedSeries(items);
         var activePlaceholders = new HashSet<string>(PathComparer);
@@ -216,6 +218,32 @@ public sealed class FederatedPosterBadger
         if (badgedCount > 0)
         {
             _logger.LogInformation("Bloom: badged {Count} federated poster(s)", badgedCount);
+        }
+    }
+
+    /// <summary>
+    /// Once an image has taken the place of the tiny one that stood for it (see <see cref="MediaWriter.AnnounceImagesAsync"/>),
+    /// Jellyfin reads it again but keeps the size it knew, and would then never make it smaller for the apps that ask.
+    /// </summary>
+    private async Task MeasureArrivedImagesAsync(IEnumerable<BaseItem> items, CancellationToken cancellationToken)
+    {
+        bool IsArrived(ItemImageInfo image) => MediaWriter.IsPendingSize(image.Width, image.Height) && !MediaWriter.IsPendingImage(image.Path);
+
+        foreach (var light in items.Where(i => i.ImageInfos.Any(IsArrived) && _catalog.IsFederatedPath(i.Path)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // The list above is partial: Jellyfin keeps the item it updates in memory.
+            if (_libraryManager.GetItemById(light.Id) is BaseItem item)
+            {
+                foreach (var image in item.ImageInfos.Where(IsArrived))
+                {
+                    image.Width = 0;
+                    image.Height = 0;
+                }
+
+                await _libraryManager.UpdateImagesAsync(item).ConfigureAwait(false);
+            }
         }
     }
 

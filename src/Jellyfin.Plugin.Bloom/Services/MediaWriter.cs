@@ -549,6 +549,14 @@ public sealed partial class MediaWriter
     }
 
     /// <summary>
+    /// Whether an image has the size of those that stand for an image on its way.
+    /// </summary>
+    /// <param name="width">Width in pixels.</param>
+    /// <param name="height">Height in pixels.</param>
+    /// <returns>Whether it has.</returns>
+    public static bool IsPendingSize(int width, int height) => (width, height) is (2, 3) or (16, 9);
+
+    /// <summary>
     /// Downloads the images and subtitles that <see cref="WriteTextAsync"/> found missing or outdated.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>

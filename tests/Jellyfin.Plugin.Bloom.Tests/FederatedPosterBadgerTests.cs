@@ -224,14 +224,15 @@ public sealed class FederatedPosterBadgerTests : IDisposable
         var folder = Assert.Single(Directory.GetDirectories(Path.Combine(peerDir, "movies")));
         string poster = Path.Combine(folder, "poster.jpg"), backdrop = Path.Combine(folder, "fanart.jpg");
         var movie = new Movie { Id = Guid.NewGuid(), Name = "Dune", Path = Directory.GetFiles(folder, "*.strm").Single() };
-        movie.SetImage(new ItemImageInfo { Path = poster, Type = ImageType.Primary }, 0);
-        movie.SetImage(new ItemImageInfo { Path = backdrop, Type = ImageType.Backdrop }, 0);
+        movie.SetImage(new ItemImageInfo { Path = poster, Type = ImageType.Primary, Width = 2, Height = 3 }, 0);
+        movie.SetImage(new ItemImageInfo { Path = backdrop, Type = ImageType.Backdrop, Width = 2, Height = 3 }, 0);
         stub.Items = [movie];
 
         Assert.False(await ServedAsync(badger, movie.Id, ImageType.Primary));
         Assert.False(await ServedAsync(badger, movie.Id, ImageType.Backdrop));
         await badger.RunAsync(CancellationToken.None);
         Assert.True(MediaWriter.IsPendingImage(poster));
+        Assert.Equal(0, stub.ImagesMeasured);
 
         // The real poster: the sync badges it itself, nobody else does meanwhile.
         using (badger.Batch(peerDir))
@@ -242,6 +243,11 @@ public sealed class FederatedPosterBadgerTests : IDisposable
             await badger.RunAsync(CancellationToken.None);
             Assert.True(DarkestBottomBlue(poster) > 185, "a poster being synced must not be badged twice");
         }
+
+        // Jellyfin knew the size of the images that stood for them: once, it is told to read the real one.
+        Assert.All(movie.ImageInfos, i => Assert.Equal((400, 600), (i.Width, i.Height)));
+        await badger.RunAsync(CancellationToken.None);
+        Assert.Equal(2, stub.ImagesMeasured);
 
         Assert.True(await ServedAsync(badger, movie.Id, ImageType.Primary));
         Assert.True(DarkestBottomBlue(poster) < 120, "after the sync, a poster without a badge gets one as before");
@@ -513,6 +519,8 @@ public sealed class FederatedPosterBadgerTests : IDisposable
 
         public bool ConvertedCalled { get; private set; }
 
+        public int ImagesMeasured { get; private set; }
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             switch (targetMethod?.Name)
@@ -524,6 +532,16 @@ public sealed class FederatedPosterBadgerTests : IDisposable
                     return Items.FirstOrDefault(i => i.Id == id);
                 case nameof(ILibraryManager.UpdateItemAsync):
                     UpdatedIds.Add(((BaseItem)args![0]!).Id);
+                    return Task.CompletedTask;
+                case nameof(ILibraryManager.UpdateImagesAsync):
+                    // As Jellyfin does: a size it knows is not read again.
+                    foreach (var image in ((BaseItem)args![0]!).ImageInfos.Where(i => i.Width == 0))
+                    {
+                        using var bitmap = SKBitmap.Decode(image.Path);
+                        (image.Width, image.Height) = (bitmap.Width, bitmap.Height);
+                        ImagesMeasured++;
+                    }
+
                     return Task.CompletedTask;
                 case nameof(ILibraryManager.ConvertImageToLocal):
                     ConvertedCalled = true;

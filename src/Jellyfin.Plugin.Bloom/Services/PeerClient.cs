@@ -145,7 +145,9 @@ public sealed class PeerClient
         if (signature is null
             || !ServerIdentity.Verify(peer.PublicKey, FedProtocol.ResponseSigningInput(peer.Id, nonce, (int)response.StatusCode, responseBytes), signature))
         {
-            throw new PeerRequestException(Text.Get("UnsignedResponse"));
+            // A compressed answer cut on its way can seem to end normally (a proxy speaking HTTP/1.0 to a server that
+            // stopped): refused all the same, but what is wrong is its missing end, not who signed it.
+            throw new PeerRequestException(Text.Get(signature is null || IsWholeJson(responseBytes) ? "UnsignedResponse" : "UnreadableResponse"));
         }
 
         try
@@ -342,6 +344,19 @@ public sealed class PeerClient
         {
             response.Dispose();
             throw;
+        }
+    }
+
+    private static bool IsWholeJson(byte[] body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

@@ -19,6 +19,7 @@ using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 
@@ -255,9 +256,16 @@ public class PeerController : ControllerBase
         }
 
         var page = await _catalog.GetPageAsync(verified.Peer!, libraryId, mixedType, start, limit, HttpContext.RequestAborted).ConfigureAwait(false);
-        return page is null
-            ? SignedError(StatusCodes.Status404NotFound, "LibraryNotShared", verified.Nonce!)
-            : Signed(page, verified.Nonce!);
+        if (page is null)
+        {
+            return SignedError(StatusCodes.Status404NotFound, "LibraryNotShared", verified.Nonce!);
+        }
+
+        // Jellyfin compresses its answers over HTTP but not over HTTPS, in case an attacker makes someone else's browser ask
+        // for a page holding both their own text and a secret, and guesses the secret from its size. That cannot happen
+        // here: only a friend's server can sign this request. These megabytes are worth compressing over HTTPS too.
+        HttpContext.Features.Get<IHttpsCompressionFeature>()?.Mode = HttpsCompressionMode.Compress;
+        return Signed(page, verified.Nonce!);
     }
 
     /// <summary>

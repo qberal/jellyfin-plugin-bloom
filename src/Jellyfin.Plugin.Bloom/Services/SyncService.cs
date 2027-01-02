@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
@@ -33,6 +35,15 @@ public sealed class SyncService : IDisposable
     private static readonly TimeSpan SyncDeadline = TimeSpan.FromMinutes(45);
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan IntroTimeout = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// From this many new movies and episodes, Jellyfin scans them before their images are downloaded: about 300 images,
+    /// 20 seconds or more from a friend who uploads at 20 Mbit/s. Below, they wait for their images and one scan is enough.
+    /// </summary>
+    private const int ScanFirstFrom = 100;
+
+    /// <summary>A friend is gone after this many downloads in a row without an answer, and <see cref="MaxSilence"/>.</summary>
+    private const int MaxUnanswered = 4;
 
     private readonly FederationStore _store;
     private readonly FederationPaths _paths;
@@ -88,6 +99,12 @@ public sealed class SyncService : IDisposable
         _logger = logger;
         _badger = badger;
     }
+
+    /// <summary>
+    /// Gets how long nothing must have come from a friend for it to be gone (replaced in tests): a server that restarts,
+    /// or a short network cut, does not end the sync.
+    /// </summary>
+    internal TimeSpan MaxSilence { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// Whether a sync of this friend is running or queued.
@@ -188,7 +205,7 @@ public sealed class SyncService : IDisposable
         // The deadline counts from here: waiting behind another friend's sync does not use it up.
         cts.CancelAfter(SyncDeadline);
         _running[peerId] = cts;
-        var run = new SyncRun();
+        var run = new SyncRun(MaxSilence);
         try
         {
             var peer = _store.FindPeer(peerId);
@@ -215,6 +232,12 @@ public sealed class SyncService : IDisposable
             catch (Exception ex) when (ex is PeerRequestException or FederationException)
             {
                 error = ex.Message;
+            }
+            catch (ObjectDisposedException ex)
+            {
+                // Jellyfin is stopping, and a scan keeps it running a little longer: it syncs again when it starts.
+                _logger.LogDebug(ex, "Bloom: sync with {Peer} stopped with Jellyfin", peer.Name);
+                return null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -527,7 +550,8 @@ public sealed class SyncService : IDisposable
 
         var owned = settings.SkipOwnedItems ? sharedOwned?.Value ?? BuildOwnedIndex() : null;
         var syncState = _store.LoadSyncState(peer.Id);
-        FederationException? failure = null;
+        var writers = new List<MediaWriter>();
+        Exception? failure = null;
         try
         {
             foreach (var import in peer.Imports)
@@ -555,13 +579,11 @@ public sealed class SyncService : IDisposable
                 }
 
                 var items = await FetchCatalogAsync(endpoint, import.RemoteLibraryId, cancellationToken).ConfigureAwait(false);
-                // Posters the writer badges are recorded in one write at the end, not one per poster.
-                using var badgeBatch = _badger?.Batch();
                 var writer = new MediaWriter(
                     dir,
                     import.RemoteLibraryId + "/",
                     syncState,
-                    (file, path, ct) => DownloadAsync(endpoint, file, path, ct),
+                    (file, path, ct) => DownloadAsync(endpoint, file, path, run, ct),
                     _logger)
                 {
                     Badge = settings.BadgePosters ? new BadgeSpec(shown, PosterBadge.ParseStyle(settings.BadgeStyle), PosterBadge.FriendColor(peer.Id)) : null,
@@ -569,7 +591,8 @@ public sealed class SyncService : IDisposable
                     SharedLabel = _shared is null ? null : video => _shared.Label($"{peer.Id}/{Path.GetFileName(dir)}/{video}", id => id == peer.Id ? shown : _store.FindPeer(id)?.ShownName()),
                     OnBadged = _badger is null ? null : _badger.Record
                 };
-                var result = await writer.WriteAsync(
+                writers.Add(writer);
+                var result = await writer.WriteTextAsync(
                     import.CollectionType,
                     items,
                     item => StreamUrl(peer, item),
@@ -601,14 +624,48 @@ public sealed class SyncService : IDisposable
                     result.Skipped);
             }
         }
+        catch (Exception ex)
+        {
+            // This library could not be read: the ones before it still get their images.
+            failure = ex;
+        }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Many new items: people see them while their images come, for the price of a second scan.
+            var added = writers.Sum(w => w.Result.Added);
+            if (added >= ScanFirstFrom && writers.Any(w => w.PendingCount > 0))
+            {
+                foreach (var writer in writers)
+                {
+                    await writer.AnnounceImagesAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                _logger.LogInformation("Bloom: {Count} new items from {Peer}, scanning libraries while their images are downloaded", added, peer.Name);
+                _libraryManager.QueueLibraryScan();
+                run.Changed = false;
+                writers.ForEach(w => w.Result.Changed = false);
+            }
+
+            // Posters the writers badge are recorded in one write at the end, not one per poster.
+            using var badgeBatch = _badger?.Batch(PeerDir(peer.Id));
+            run.Answered();
+            foreach (var writer in writers)
+            {
+                await writer.DownloadAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
         finally
         {
+            run.Changed |= writers.Any(w => w.Result.Changed);
             _store.SaveSyncState(peer.Id, syncState);
         }
 
         if (failure is not null)
         {
-            throw failure;
+            ExceptionDispatchInfo.Throw(failure);
         }
     }
 
@@ -660,20 +717,21 @@ public sealed class SyncService : IDisposable
         throw new PeerRequestException(Text.Get("CatalogChanging"));
     }
 
-    private async Task<bool> DownloadAsync(PeerEndpoint endpoint, RemoteFile file, string destination, CancellationToken cancellationToken)
+    private async Task<bool> DownloadAsync(PeerEndpoint endpoint, RemoteFile file, string destination, SyncRun run, CancellationToken cancellationToken)
     {
         var path = file.Kind.StartsWith("sub:", StringComparison.Ordinal)
             ? $"/Bloom/Peer/Subtitle/{Encode(file.ItemId)}/{Encode(file.Kind[4..])}"
             : $"/Bloom/Peer/Image/{Encode(file.ItemId)}/{Encode(file.Kind)}";
         var maxBytes = file.Kind.StartsWith("sub:", StringComparison.Ordinal) ? MaxSubtitleBytes : MaxImageBytes;
-        return await FetchAsync(endpoint, path, destination, maxBytes, DownloadTimeout, cancellationToken).ConfigureAwait(false) is not null;
+        return await FetchAsync(endpoint, path, destination, maxBytes, DownloadTimeout, cancellationToken, run).ConfigureAwait(false) is not null;
     }
 
     /// <summary>
     /// Downloads a file from a friend, refusing anything larger than <paramref name="maxBytes"/>.
     /// </summary>
     /// <returns>The media type of what was saved, or null when nothing was.</returns>
-    private async Task<string?> FetchAsync(PeerEndpoint endpoint, string path, string destination, long maxBytes, TimeSpan limit, CancellationToken cancellationToken)
+    /// <exception cref="PeerRequestException">The friend is gone: see <see cref="SyncRun.Unanswered"/>.</exception>
+    private async Task<string?> FetchAsync(PeerEndpoint endpoint, string path, string destination, long maxBytes, TimeSpan limit, CancellationToken cancellationToken, SyncRun? run = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(limit);
@@ -681,6 +739,13 @@ public sealed class SyncService : IDisposable
         try
         {
             using var response = await _client.GetRawAsync(endpoint, path, timeout.Token).ConfigureAwait(false);
+            if (run is not null && (int)response.StatusCode > 501)
+            {
+                // Not the friend: the proxy in front of a server that is off.
+                throw new PeerRequestException(PeerClient.DescribeError(response.StatusCode, []), response.StatusCode);
+            }
+
+            run?.Answered();
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 return null;
@@ -708,6 +773,7 @@ public sealed class SyncService : IDisposable
                     int read;
                     while ((read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) > 0)
                     {
+                        run?.Answered();
                         total += read;
                         if (total > maxBytes)
                         {
@@ -726,11 +792,20 @@ public sealed class SyncService : IDisposable
         {
             _logger.LogDebug("Bloom: download of {Path} timed out", path);
             TryDelete(tmp);
+            run?.Unanswered(new PeerRequestException(Text.Get("Timeout", endpoint.Url)));
             return null;
         }
         catch (PeerRequestException ex)
         {
             _logger.LogDebug(ex, "Bloom: cannot download {Path}", path);
+            if (run is not null)
+            {
+                run.Unanswered(ex);
+
+                // Refused at once, like the next ones would be: a server that restarts gets the time to.
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+            }
+
             return null;
         }
         catch (HttpRequestException ex)
@@ -868,8 +943,31 @@ public sealed class SyncService : IDisposable
     }
 
     /// <summary>What a sync did, kept even when it fails halfway.</summary>
-    private sealed class SyncRun
+    private sealed class SyncRun(TimeSpan maxSilence)
     {
         public bool Changed { get; set; }
+
+        private int _unanswered;
+        private long _lastAnswer;
+
+        /// <summary>Notes that something came from the friend.</summary>
+        public void Answered()
+        {
+            Volatile.Write(ref _unanswered, 0);
+            Volatile.Write(ref _lastAnswer, Stopwatch.GetTimestamp());
+        }
+
+        /// <summary>
+        /// Notes a download the friend did not answer. Throws once the friend is clearly gone: thousands of others would
+        /// fail one by one, while the next friends wait for their turn. The next sync downloads what is missing.
+        /// </summary>
+        /// <param name="error">What to report.</param>
+        public void Unanswered(PeerRequestException error)
+        {
+            if (Interlocked.Increment(ref _unanswered) >= MaxUnanswered && Stopwatch.GetElapsedTime(Volatile.Read(ref _lastAnswer)) > maxSilence)
+            {
+                throw error;
+            }
+        }
     }
 }

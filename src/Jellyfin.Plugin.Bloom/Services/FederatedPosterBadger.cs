@@ -43,6 +43,7 @@ public sealed class FederatedPosterBadger
     private readonly object _storeLock = new();
     private Dictionary<string, BadgedStamp>? _stamps;
     private int _batchDepth;
+    private volatile string? _syncing;
     private int _pending;
 
     /// <summary>
@@ -95,16 +96,31 @@ public sealed class FederatedPosterBadger
     /// Defers writing the stamps file until the returned scope is disposed (writing it every
     /// <see cref="FlushEvery"/> stamps meanwhile), so a pass over a whole catalog doesn't rewrite it once per poster.
     /// </summary>
+    /// <param name="syncing">A friend's folder whose posters the caller badges itself: they are left alone meanwhile.</param>
     /// <returns>The scope to dispose when the pass ends.</returns>
-    public IDisposable Batch()
+    public IDisposable Batch(string? syncing = null)
     {
         lock (_storeLock)
         {
             _batchDepth++;
+            _syncing = syncing ?? _syncing;
         }
 
-        return new BatchScope(this);
+        return new BatchScope(this, syncing);
     }
+
+    /// <summary>
+    /// Whether the image Jellyfin is about to serve is a friend's that is still being downloaded.
+    /// </summary>
+    /// <param name="itemId">Item id.</param>
+    /// <param name="type">Image type.</param>
+    /// <param name="index">Image index.</param>
+    /// <returns>Whether there is nothing to serve yet.</returns>
+    public bool IsPending(Guid itemId, ImageType type, int index)
+        => _libraryManager.GetItemById(itemId) is { } item
+            && _catalog.IsFederatedPath(item.Path)
+            && item.GetImageInfo(type, index) is { IsLocalFile: true, Path: { Length: > 0 } path }
+            && MediaWriter.IsPendingImage(path);
 
     /// <summary>
     /// Applies the friend badge to every federated item whose <see cref="ImageType.Primary"/> image
@@ -115,12 +131,6 @@ public sealed class FederatedPosterBadger
     /// <returns>A task.</returns>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        var badgesEnabled = _store.Snapshot().Settings.BadgePosters;
-        if (!badgesEnabled && !Directory.Exists(_paths.PlaceholderPostersDir))
-        {
-            return;
-        }
-
         var items = _libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Season, BaseItemKind.Episode],
@@ -136,6 +146,14 @@ public sealed class FederatedPosterBadger
                 EnableUserData = false
             }
         });
+
+        await MeasureArrivedImagesAsync(items, cancellationToken).ConfigureAwait(false);
+
+        var badgesEnabled = _store.Snapshot().Settings.BadgePosters;
+        if (!badgesEnabled && !Directory.Exists(_paths.PlaceholderPostersDir))
+        {
+            return;
+        }
 
         var (ownedSeriesIds, ownedSeriesKeys) = CollectOwnedSeries(items);
         var activePlaceholders = new HashSet<string>(PathComparer);
@@ -200,6 +218,32 @@ public sealed class FederatedPosterBadger
         if (badgedCount > 0)
         {
             _logger.LogInformation("Bloom: badged {Count} federated poster(s)", badgedCount);
+        }
+    }
+
+    /// <summary>
+    /// Once an image has taken the place of the tiny one that stood for it (see <see cref="MediaWriter.AnnounceImagesAsync"/>),
+    /// Jellyfin reads it again but keeps the size it knew, and would then never make it smaller for the apps that ask.
+    /// </summary>
+    private async Task MeasureArrivedImagesAsync(IEnumerable<BaseItem> items, CancellationToken cancellationToken)
+    {
+        bool IsArrived(ItemImageInfo image) => MediaWriter.IsPendingSize(image.Width, image.Height) && !MediaWriter.IsPendingImage(image.Path);
+
+        foreach (var light in items.Where(i => i.ImageInfos.Any(IsArrived) && _catalog.IsFederatedPath(i.Path)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // The list above is partial: Jellyfin keeps the item it updates in memory.
+            if (_libraryManager.GetItemById(light.Id) is BaseItem item)
+            {
+                foreach (var image in item.ImageInfos.Where(IsArrived))
+                {
+                    image.Width = 0;
+                    image.Height = 0;
+                }
+
+                await _libraryManager.UpdateImagesAsync(item).ConfigureAwait(false);
+            }
         }
     }
 
@@ -328,6 +372,11 @@ public sealed class FederatedPosterBadger
         }
 
         var full = Path.GetFullPath(info.Path);
+        if (_syncing is { } syncing && full.StartsWith(Path.GetFullPath(syncing) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         var gate = PathLocks.GetOrAdd(full, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -684,10 +733,11 @@ public sealed class FederatedPosterBadger
         }
     }
 
-    private void EndBatch()
+    private void EndBatch(string? syncing)
     {
         lock (_storeLock)
         {
+            _syncing = syncing is null ? _syncing : null;
             _batchDepth--;
             if (_batchDepth == 0 && _pending > 0)
             {
@@ -764,7 +814,7 @@ public sealed class FederatedPosterBadger
 
     private sealed record BadgedStamp(long Length, long ModifiedTicks, string? BadgeTag = null, bool PortraitSafe = false);
 
-    private sealed class BatchScope(FederatedPosterBadger owner) : IDisposable
+    private sealed class BatchScope(FederatedPosterBadger owner, string? syncing) : IDisposable
     {
         private int _disposed;
 
@@ -772,7 +822,7 @@ public sealed class FederatedPosterBadger
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                owner.EndBatch();
+                owner.EndBatch(syncing);
             }
         }
     }

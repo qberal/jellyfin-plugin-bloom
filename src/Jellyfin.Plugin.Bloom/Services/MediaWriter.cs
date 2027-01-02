@@ -257,6 +257,9 @@ public sealed class LibraryWriteResult
 
     /// <summary>Gets or sets the number of written movies or episodes that are another version of one we own.</summary>
     public int Versions { get; set; }
+
+    /// <summary>Gets or sets the number of movies and episodes that were not there at the previous sync.</summary>
+    public int Added { get; set; }
 }
 
 /// <summary>
@@ -270,6 +273,18 @@ public sealed partial class MediaWriter
     private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
 
     private static readonly string[] SubtitleExtensions = [".srt", ".ass", ".ssa", ".vtt", ".sub", ".smi", ".sup"];
+
+    /// <summary>
+    /// What is written in place of an image on its way (see <see cref="AnnounceImagesAsync"/>): a plain grey PNG of 2x3
+    /// or 16x9 pixels with "Bloom" as its comment. Real images, as Jellyfin reads them during its scan: its image library
+    /// can crash on files it does not recognize when several threads open some at once.
+    /// </summary>
+    private static readonly byte[] PendingPortrait = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAAAAACcgYFdAAAADXRFWHRDb21tZW50AEJsb29t1+NavQAAAA1JREFUeNpjUFFhACMAA9UA2foB+iIAAAAASUVORK5CYII=");
+    private static readonly byte[] PendingLandscape = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAAAAAAeQfPuAAAADXRFWHRDb21tZW50AEJsb29t1+NavQAAAA9JREFUeNpjUEEDDINEAAAOExRBqMmg2QAAAABJRU5ErkJggg==");
+    private static readonly DateTime PendingDate = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>State of an image on its way.</summary>
+    private const string PendingState = "pending";
 
     private static readonly Dictionary<string, string> MovieImageNames = new(StringComparer.Ordinal)
     {
@@ -286,6 +301,7 @@ public sealed partial class MediaWriter
     private readonly Func<RemoteFile, string, CancellationToken, Task<bool>> _download;
     private readonly ILogger _logger;
     private readonly object _stateLock = new();
+    private List<(string Rel, string Full, RemoteFile File)> _pending = [];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MediaWriter"/> class.
@@ -325,6 +341,16 @@ public sealed partial class MediaWriter
     /// Gets an optional callback invoked with the full path of each poster badged by this writer.
     /// </summary>
     public Action<string>? OnBadged { get; init; }
+
+    /// <summary>
+    /// Gets what was done so far: also right when writing was interrupted.
+    /// </summary>
+    public LibraryWriteResult Result { get; } = new();
+
+    /// <summary>
+    /// Gets the number of images and subtitles left to download by <see cref="DownloadAsync"/>.
+    /// </summary>
+    public int PendingCount => _pending.Count;
 
     /// <summary>
     /// Names a friend's version of a movie, as shown in the version picker: "Alice 4K HDR".
@@ -375,7 +401,8 @@ public sealed partial class MediaWriter
     }
 
     /// <summary>
-    /// Writes the library and removes what disappeared.
+    /// Writes what Jellyfin needs to list the library (.strm and .nfo files) and removes what disappeared.
+    /// Its images and subtitles come with <see cref="DownloadAsync"/>.
     /// </summary>
     /// <param name="collectionType">"movies" or "tvshows".</param>
     /// <param name="items">All catalog items of the library.</param>
@@ -384,7 +411,7 @@ public sealed partial class MediaWriter
     /// <param name="owned">What we own (null: import everything).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The result.</returns>
-    public async Task<LibraryWriteResult> WriteAsync(
+    public async Task<LibraryWriteResult> WriteTextAsync(
         string collectionType,
         IReadOnlyList<CatalogItem> items,
         Func<CatalogItem, string> streamUrl,
@@ -392,7 +419,7 @@ public sealed partial class MediaWriter
         OwnedIndex? owned,
         CancellationToken cancellationToken)
     {
-        var result = new LibraryWriteResult();
+        var result = Result;
         var desired = new Dictionary<string, object>(StringComparer.Ordinal);
 
         // Everything below comes from a friend's server: never let it pick paths.
@@ -438,6 +465,7 @@ public sealed partial class MediaWriter
             }
         }
 
+        result.Added = desired.Keys.Count(rel => rel.EndsWith(".strm", StringComparison.Ordinal) && !_state.Files.ContainsKey(_statePrefix + rel));
         foreach (var (rel, value) in desired)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -471,37 +499,148 @@ public sealed partial class MediaWriter
             }
         }
 
-        await Parallel.ForEachAsync(
-            pending,
-            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
-            async (p, ct) =>
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(p.Full)!);
-                if (await _download(p.File, p.Full, ct).ConfigureAwait(false))
-                {
-                    if (p.File.Badge is not null && PosterBadge.TryApply(p.Full, p.File.Badge, _logger, p.File.PortraitCard))
-                    {
-                        OnBadged?.Invoke(p.Full);
-                    }
-
-                    var stateTag = p.File.Badge is not null && p.File.PortraitCard && PosterBadge.IsWidePoster(p.Full)
-                        ? p.File.StateTag + ":c1"
-                        : p.File.StateTag;
-
-                    lock (_stateLock)
-                    {
-                        _state.Files[_statePrefix + p.Rel] = stateTag;
-                        result.Changed = true;
-                    }
-                }
-            }).ConfigureAwait(false);
-
         if (Cleanup(desired))
         {
             result.Changed = true;
         }
 
+        _pending = pending;
         return result;
+    }
+
+    /// <summary>
+    /// Writes a tiny image in place of each new one, so that Jellyfin can scan the library before they are downloaded.
+    /// Without it, Jellyfin would take the items for some without images and download others from the internet, and it
+    /// keeps a backdrop it downloaded ahead of the friend's. The real image then replaces the file, under the same name.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task.</returns>
+    public async Task AnnounceImagesAsync(CancellationToken cancellationToken)
+    {
+        foreach (var (rel, full, file) in _pending.Where(p => !p.File.Kind.StartsWith("sub:", StringComparison.Ordinal) && !File.Exists(p.Full)))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            await File.WriteAllBytesAsync(full, file.Kind == "Primary" && file.PortraitCard ? PendingPortrait : PendingLandscape, cancellationToken).ConfigureAwait(false);
+
+            // Jellyfin reads an image again when its date changes by more than a second: the real one may come sooner.
+            File.SetLastWriteTimeUtc(full, PendingDate);
+            _state.Files[_statePrefix + rel] = PendingState;
+        }
+    }
+
+    /// <summary>
+    /// Whether an image file only stands for an image on its way (see <see cref="AnnounceImagesAsync"/>).
+    /// </summary>
+    /// <param name="path">Full path.</param>
+    /// <returns>Whether the image is not there yet.</returns>
+    public static bool IsPendingImage(string path)
+    {
+        try
+        {
+            return new FileInfo(path) is { Exists: true } file
+                && (file.Length == PendingPortrait.Length || file.Length == PendingLandscape.Length)
+                && File.ReadAllBytes(path) is var bytes
+                && (bytes.AsSpan().SequenceEqual(PendingPortrait) || bytes.AsSpan().SequenceEqual(PendingLandscape));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether an image has the size of those that stand for an image on its way.
+    /// </summary>
+    /// <param name="width">Width in pixels.</param>
+    /// <param name="height">Height in pixels.</param>
+    /// <returns>Whether it has.</returns>
+    public static bool IsPendingSize(int width, int height) => (width, height) is (2, 3) or (16, 9);
+
+    /// <summary>
+    /// Downloads the images and subtitles that <see cref="WriteTextAsync"/> found missing or outdated.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task.</returns>
+    public Task DownloadAsync(CancellationToken cancellationToken)
+        => Parallel.ForEachAsync(
+            _pending,
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
+            async (p, ct) =>
+            {
+                var key = _statePrefix + p.Rel;
+                var dir = Path.GetDirectoryName(p.Full)!;
+                Directory.CreateDirectory(dir);
+
+                // It gets its name once it has its badge: Jellyfin may be scanning this folder, or showing this image.
+                var file = Path.Combine(dir, "." + Path.GetFileName(p.Full));
+                if (await _download(p.File, file, ct).ConfigureAwait(false))
+                {
+                    var badged = p.File.Badge is not null && PosterBadge.TryApply(file, p.File.Badge, _logger, p.File.PortraitCard);
+                    var stateTag = p.File.Badge is not null && p.File.PortraitCard && PosterBadge.IsWidePoster(file)
+                        ? p.File.StateTag + ":c1"
+                        : p.File.StateTag;
+                    if (!await ReplaceAsync(p.Full, file, ct).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    if (badged)
+                    {
+                        OnBadged?.Invoke(p.Full);
+                    }
+
+                    lock (_stateLock)
+                    {
+                        _state.Files[key] = stateTag;
+                        Result.Changed = true;
+                    }
+
+                    return;
+                }
+
+                // Not this time: without an image, the item gets Bloom's placeholder.
+                if (IsPendingImage(p.Full) && await ReplaceAsync(p.Full, null, ct).ConfigureAwait(false))
+                {
+                    lock (_stateLock)
+                    {
+                        _state.Files.Remove(key);
+                        Result.Changed = true;
+                    }
+                }
+            });
+
+    /// <summary>
+    /// Replaces a file with another one, or deletes it. Windows refuses while Jellyfin reads it, which takes an instant:
+    /// it is tried again, then left to the next sync.
+    /// </summary>
+    private async Task<bool> ReplaceAsync(string path, string? by, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (by is null)
+                {
+                    File.Delete(path);
+                }
+                else
+                {
+                    File.Move(by, path, true);
+                }
+
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 5)
+                {
+                    _logger.LogDebug(ex, "Bloom: cannot replace {Path}", path);
+                    return false;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>

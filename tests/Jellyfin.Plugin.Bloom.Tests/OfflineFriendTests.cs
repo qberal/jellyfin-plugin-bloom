@@ -104,6 +104,10 @@ public sealed class OfflineFriendTests : IDisposable
     }
 
     [Fact]
+    public void AFriendWhoCannotBeConnectedToIsAskedOnce()
+        => Assert.True(PeerClient.SecondRequestDelay > PeerClient.WakeConnectTimeout);
+
+    [Fact]
     public void AServerThatMayBeStartingHasAsLongAsAProxyHoldsARequest()
     {
         static double Limit(bool sleeps, int elapsed) => PeerClient.AnswerTimeout(sleeps, TimeSpan.FromSeconds(elapsed)).TotalSeconds;
@@ -184,7 +188,7 @@ public sealed class OfflineFriendTests : IDisposable
         var client = new PeerClient(new Factory(this), ServerIdentity.CreateEphemeral(), NullLogger<PeerClient>.Instance)
         {
             // No real wait. The one before the second request only ends when the wake request stays without an answer.
-            Delay = (wait, token) => wait == PeerClient.WakeConnectTimeout && _secondAnswer is null ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask
+            Delay = (wait, token) => wait == PeerClient.SecondRequestDelay && _secondAnswer is null ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask
         };
         var catalog = new CatalogService(_library, _store, null!, NullLogger<CatalogService>.Instance);
         var filter = new WakeFriendFilter(catalog, _store, new PeerWaker(client, NullLogger<PeerWaker>.Instance), _library);

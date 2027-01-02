@@ -89,6 +89,12 @@ public sealed class PeerClient
     /// </summary>
     public static readonly TimeSpan WakeConnectTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// When to ask a friend who stays silent for a second address. Later than <see cref="WakeConnectTimeout"/>, so that
+    /// a server that is off is never asked twice: an abandoned connection would hold up the next play.
+    /// </summary>
+    internal static readonly TimeSpan SecondRequestDelay = WakeConnectTimeout + TimeSpan.FromSeconds(1);
+
     private static readonly TimeSpan IdentityTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>A catalog page of 500 items is a few MB: anything much bigger is not a real answer.</summary>
@@ -316,7 +322,7 @@ public sealed class PeerClient
                     try
                     {
                         var wake = AskAsync(client, HttpMethod.Post, Combine(peer.Url, "/Bloom/Peer/Wake"), timeout.Token);
-                        if (peer.Sleeps || await Task.WhenAny(wake, Delay(WakeConnectTimeout, timeout.Token)).ConfigureAwait(false) == wake)
+                        if (peer.Sleeps || await Task.WhenAny(wake, Delay(SecondRequestDelay, timeout.Token)).ConfigureAwait(false) == wake)
                         {
                             return await wake.ConfigureAwait(false);
                         }

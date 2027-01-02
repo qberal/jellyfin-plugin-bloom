@@ -27,7 +27,9 @@ namespace Jellyfin.Plugin.Bloom.Services;
 /// </summary>
 public sealed class CatalogService
 {
+    private const int MaxStuckBuilds = 3;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(5);
 
     private static readonly ImageType[] ExportedImages = [ImageType.Primary, ImageType.Backdrop, ImageType.Logo, ImageType.Thumb, ImageType.Banner];
 
@@ -37,6 +39,7 @@ public sealed class CatalogService
     private readonly ILogger<CatalogService> _logger;
     private readonly ConcurrentDictionary<(Guid LibraryId, string Type), CachedLibrary> _cache = new();
     private readonly Dictionary<(Guid LibraryId, string Type), LibraryBuild> _builds = [];
+    private readonly ConcurrentDictionary<(Guid LibraryId, string Type), List<Task>> _running = new();
     private int _changes;
 
     /// <summary>
@@ -53,6 +56,9 @@ public sealed class CatalogService
         _dbProvider = dbProvider;
         _logger = logger;
     }
+
+    /// <summary>Gets the clock that tells when a build is stuck.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Maps a Jellyfin collection type to the federated one.
@@ -388,8 +394,20 @@ public sealed class CatalogService
                 build.Changes = _changes;
             }
 
-            var built = BuildLibrary(folder, type);
-            _cache[(folder.Id, type)] = built;
+            // A drive that no longer answers can hold a build for ever. It is then left behind as a failed one, and what it
+            // may still find is not used. The next ones would hang there too: after a few, they fail at once until one ends.
+            var key = (folder.Id, type);
+            var running = _running.GetOrAdd(key, _ => []);
+            running.RemoveAll(t => t.IsCompleted);
+            if (running.Count >= MaxStuckBuilds)
+            {
+                throw new TimeoutException($"The catalog of {folder.Name} cannot be built: is its drive answering?");
+            }
+
+            var work = Task.Run(() => BuildLibrary(folder, type));
+            running.Add(work);
+            var built = await work.WaitAsync(StuckAfter, Clock).ConfigureAwait(false);
+            _cache[key] = built;
             build.Result.SetResult(built);
         }
         catch (Exception ex)

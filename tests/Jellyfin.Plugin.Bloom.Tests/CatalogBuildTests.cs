@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Bloom.Models;
@@ -19,6 +20,7 @@ public sealed class CatalogBuildTests : IDisposable
     private readonly CollectionFolder _kids = new() { Id = Guid.NewGuid(), Name = "Kids", CollectionType = CollectionType.movies };
     private readonly LibraryStub _library;
     private readonly CatalogService _catalog;
+    private readonly ManualClock _clock = new();
 
     public CatalogBuildTests()
     {
@@ -27,7 +29,7 @@ public sealed class CatalogBuildTests : IDisposable
         _library.Folders = [_films, _kids];
         _library.Add(_films, 3);
         _library.Add(_kids, 1);
-        _catalog = new CatalogService(library, new FederationStore(new FederationPaths(_root), null, NullLogger<FederationStore>.Instance), null!, NullLogger<CatalogService>.Instance);
+        _catalog = new CatalogService(library, new FederationStore(new FederationPaths(_root), null, NullLogger<FederationStore>.Instance), null!, NullLogger<CatalogService>.Instance) { Clock = _clock };
     }
 
     public void Dispose()
@@ -184,6 +186,96 @@ public sealed class CatalogBuildTests : IDisposable
         Assert.Equal(3, (await films.WaitAsync(Patience))!.Total);
     }
 
+    [Fact]
+    public async Task AStuckBuildBlocksNeitherNewRequestsNorTheOneWaiting()
+    {
+        _library.Hold.Reset();
+        _library.HeldBuilds = 1;
+        var stuck = Page(_films);
+        await _library.BuildStarted();
+        _library.Add(_films, 1);
+        _catalog.Invalidate();
+        var waiting = Page(_films);
+        Assert.Equal(1, _library.Builds);
+
+        await _clock.FiveMinutesPass();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => stuck.WaitAsync(Patience));
+        Assert.Equal(4, (await waiting.WaitAsync(Patience))!.Total);
+        Assert.Equal(4, (await Page(_films).WaitAsync(Patience))!.Total);
+        Assert.Equal(2, _library.Builds);
+        Assert.Equal(1, _library.Running);
+    }
+
+    [Fact]
+    public async Task AStuckBuildThatEndsDoesNotReplaceANewerCatalog()
+    {
+        _library.Hold.Reset();
+        _library.HeldBuilds = 1;
+        var stuck = Page(_films);
+        await _library.BuildStarted();
+        await _clock.FiveMinutesPass();
+        await Assert.ThrowsAsync<TimeoutException>(() => stuck.WaitAsync(Patience));
+        _library.Add(_films, 1);
+        _catalog.Invalidate();
+        var version = (await Page(_films).WaitAsync(Patience))!.Version;
+
+        _library.Hold.Set();
+        await Until(() => _library.Running == 0);
+        await Task.Delay(50);
+
+        Assert.Equal(version, (await Page(_films).WaitAsync(Patience))!.Version);
+        Assert.Equal(version, (await Page(_films, start: 1).WaitAsync(Patience))!.Version);
+        Assert.Equal(2, _library.Builds);
+    }
+
+    [Fact]
+    public async Task BuildsDoNotPileUpOnADeadDrive()
+    {
+        _library.Hold.Reset();
+        for (var i = 1; i <= 3; i++)
+        {
+            var stuck = Page(_films);
+            await Until(() => _library.Builds == i);
+            await _clock.FiveMinutesPass();
+            await Assert.ThrowsAsync<TimeoutException>(() => stuck.WaitAsync(Patience));
+        }
+
+        // Told at once from now on. The other library is not on that drive.
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() => Page(_films).WaitAsync(Patience));
+        }
+
+        Assert.Equal(3, _library.Builds);
+        _library.HeldFolder = _films.Id;
+        Assert.Equal(1, (await Page(_kids).WaitAsync(Patience))!.Total);
+
+        // The drive is back.
+        _library.Hold.Set();
+        await Until(() => _library.Running == 0);
+        await Task.Delay(50);
+        Assert.Equal(3, (await Page(_films).WaitAsync(Patience))!.Total);
+    }
+
+    [Fact]
+    public async Task ABuildThatEndsLeavesNoTimer()
+    {
+        await Page(_films).WaitAsync(Patience);
+        await Until(() => _clock.Timers == 0);
+        Assert.Equal(1, _clock.Created);
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var end = DateTime.UtcNow + Patience;
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < end, "It never happened");
+            await Task.Delay(5);
+        }
+    }
+
     private static PeerRecord Friend(params CollectionFolder[] shared) => new() { Id = "alice", Name = "Alice", SharedLibraryIds = shared.Select(f => f.Id).ToList() };
 
     private Task<CatalogPage?> Page(CollectionFolder folder, int start = 0, int limit = 500, CancellationToken cancellationToken = default)
@@ -202,9 +294,13 @@ public sealed class CatalogBuildTests : IDisposable
 
         public Guid? HeldFolder { get; set; }
 
+        public int HeldBuilds { get; set; } = int.MaxValue;
+
         public Exception? Failure { get; set; }
 
         public int Builds => Volatile.Read(ref _builds);
+
+        public int Running => Volatile.Read(ref _running);
 
         public int MostAtOnce { get; private set; }
 
@@ -217,15 +313,7 @@ public sealed class CatalogBuildTests : IDisposable
             }
         }
 
-        public async Task BuildStarted()
-        {
-            var end = DateTime.UtcNow + Patience;
-            while (Builds == 0)
-            {
-                Assert.True(DateTime.UtcNow < end, "No build started");
-                await Task.Delay(5);
-            }
-        }
+        public Task BuildStarted() => Until(() => Builds > 0);
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -254,8 +342,7 @@ public sealed class CatalogBuildTests : IDisposable
                 MostAtOnce = Math.Max(MostAtOnce, ++_running);
             }
 
-            Interlocked.Increment(ref _builds);
-            if (HeldFolder is null || HeldFolder == folder)
+            if (Interlocked.Increment(ref _builds) <= HeldBuilds && (HeldFolder is null || HeldFolder == folder))
             {
                 Hold.Wait(Patience);
             }
@@ -266,6 +353,48 @@ public sealed class CatalogBuildTests : IDisposable
             }
 
             return Failure is null ? found : throw Failure;
+        }
+    }
+
+    /// <summary>Time passes when a test says so.</summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private readonly ConcurrentDictionary<Timer, Action> _timers = new();
+        private int _created;
+
+        public int Timers => _timers.Count;
+
+        public int Created => Volatile.Read(ref _created);
+
+        public async Task FiveMinutesPass()
+        {
+            await Until(() => Timers > 0);
+            foreach (var (_, callback) in _timers)
+            {
+                callback();
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.Equal(TimeSpan.FromMinutes(5), dueTime);
+            Interlocked.Increment(ref _created);
+            var timer = new Timer(this);
+            _timers[timer] = () => callback(state);
+            return timer;
+        }
+
+        private sealed class Timer(ManualClock clock) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose() => clock._timers.TryRemove(this, out _);
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 }

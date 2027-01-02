@@ -43,6 +43,7 @@ public sealed class FederatedPosterBadger
     private readonly object _storeLock = new();
     private Dictionary<string, BadgedStamp>? _stamps;
     private int _batchDepth;
+    private volatile string? _syncing;
     private int _pending;
 
     /// <summary>
@@ -95,16 +96,31 @@ public sealed class FederatedPosterBadger
     /// Defers writing the stamps file until the returned scope is disposed (writing it every
     /// <see cref="FlushEvery"/> stamps meanwhile), so a pass over a whole catalog doesn't rewrite it once per poster.
     /// </summary>
+    /// <param name="syncing">A friend's folder whose posters the caller badges itself: they are left alone meanwhile.</param>
     /// <returns>The scope to dispose when the pass ends.</returns>
-    public IDisposable Batch()
+    public IDisposable Batch(string? syncing = null)
     {
         lock (_storeLock)
         {
             _batchDepth++;
+            _syncing = syncing ?? _syncing;
         }
 
-        return new BatchScope(this);
+        return new BatchScope(this, syncing);
     }
+
+    /// <summary>
+    /// Whether the image Jellyfin is about to serve is a friend's that is still being downloaded.
+    /// </summary>
+    /// <param name="itemId">Item id.</param>
+    /// <param name="type">Image type.</param>
+    /// <param name="index">Image index.</param>
+    /// <returns>Whether there is nothing to serve yet.</returns>
+    public bool IsPending(Guid itemId, ImageType type, int index)
+        => _libraryManager.GetItemById(itemId) is { } item
+            && _catalog.IsFederatedPath(item.Path)
+            && item.GetImageInfo(type, index) is { IsLocalFile: true, Path: { Length: > 0 } path }
+            && MediaWriter.IsPendingImage(path);
 
     /// <summary>
     /// Applies the friend badge to every federated item whose <see cref="ImageType.Primary"/> image
@@ -328,6 +344,11 @@ public sealed class FederatedPosterBadger
         }
 
         var full = Path.GetFullPath(info.Path);
+        if (_syncing is { } syncing && full.StartsWith(Path.GetFullPath(syncing) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         var gate = PathLocks.GetOrAdd(full, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -684,10 +705,11 @@ public sealed class FederatedPosterBadger
         }
     }
 
-    private void EndBatch()
+    private void EndBatch(string? syncing)
     {
         lock (_storeLock)
         {
+            _syncing = syncing is null ? _syncing : null;
             _batchDepth--;
             if (_batchDepth == 0 && _pending > 0)
             {
@@ -764,7 +786,7 @@ public sealed class FederatedPosterBadger
 
     private sealed record BadgedStamp(long Length, long ModifiedTicks, string? BadgeTag = null, bool PortraitSafe = false);
 
-    private sealed class BatchScope(FederatedPosterBadger owner) : IDisposable
+    private sealed class BatchScope(FederatedPosterBadger owner, string? syncing) : IDisposable
     {
         private int _disposed;
 
@@ -772,7 +794,7 @@ public sealed class FederatedPosterBadger
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                owner.EndBatch();
+                owner.EndBatch(syncing);
             }
         }
     }

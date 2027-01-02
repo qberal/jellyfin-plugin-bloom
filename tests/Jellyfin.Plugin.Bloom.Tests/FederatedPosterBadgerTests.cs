@@ -202,6 +202,69 @@ public sealed class FederatedPosterBadgerTests : IDisposable
     }
 
     [Fact]
+    public async Task AnImageStillOnItsWayIsNotServedNorBadged()
+    {
+        var (badger, stub, store, paths) = CreateHarness();
+        store.Update(s =>
+        {
+            s.Settings.BadgePosters = true;
+            s.Settings.BadgeStyle = "classic";
+            s.Peers.Add(new PeerRecord { Id = "alice-id", Name = "Alice" });
+        });
+
+        var peerDir = Path.Combine(paths.DefaultMediaRoot, "alice-id");
+        var writer = new MediaWriter(Path.Combine(peerDir, "movies"), "movies/", new PeerSyncState(), (_, path, _) =>
+        {
+            WriteUniformPoster(path, new SKColor(200, 200, 200));
+            return Task.FromResult(true);
+        }, NullLogger.Instance);
+        var item = new CatalogItem { Id = "aaaaaaaaaaaa", Type = "Movie", Name = "Dune", StreamToken = "t", Images = [new CatalogImage { Type = "Primary", Tag = "1" }, new CatalogImage { Type = "Backdrop", Tag = "1" }] };
+        await writer.WriteTextAsync("movies", [item], _ => "http://alice", "Alice", null, CancellationToken.None);
+        await writer.AnnounceImagesAsync(CancellationToken.None);
+        var folder = Assert.Single(Directory.GetDirectories(Path.Combine(peerDir, "movies")));
+        string poster = Path.Combine(folder, "poster.jpg"), backdrop = Path.Combine(folder, "fanart.jpg");
+        var movie = new Movie { Id = Guid.NewGuid(), Name = "Dune", Path = Directory.GetFiles(folder, "*.strm").Single() };
+        movie.SetImage(new ItemImageInfo { Path = poster, Type = ImageType.Primary }, 0);
+        movie.SetImage(new ItemImageInfo { Path = backdrop, Type = ImageType.Backdrop }, 0);
+        stub.Items = [movie];
+
+        Assert.False(await ServedAsync(badger, movie.Id, ImageType.Primary));
+        Assert.False(await ServedAsync(badger, movie.Id, ImageType.Backdrop));
+        await badger.RunAsync(CancellationToken.None);
+        Assert.True(MediaWriter.IsPendingImage(poster));
+
+        // The real poster: the sync badges it itself, nobody else does meanwhile.
+        using (badger.Batch(peerDir))
+        {
+            await writer.DownloadAsync(CancellationToken.None);
+            Assert.True(await ServedAsync(badger, movie.Id, ImageType.Primary));
+            Assert.True(await ServedAsync(badger, movie.Id, ImageType.Backdrop));
+            await badger.RunAsync(CancellationToken.None);
+            Assert.True(DarkestBottomBlue(poster) > 185, "a poster being synced must not be badged twice");
+        }
+
+        Assert.True(await ServedAsync(badger, movie.Id, ImageType.Primary));
+        Assert.True(DarkestBottomBlue(poster) < 120, "after the sync, a poster without a badge gets one as before");
+    }
+
+    private static async Task<bool> ServedAsync(FederatedPosterBadger badger, Guid itemId, ImageType type)
+    {
+        var served = false;
+        var context = new ActionExecutingContext(
+            new ActionContext(new DefaultHttpContext(), new RouteData(), new ControllerActionDescriptor { ControllerName = "Image", ActionName = "GetItemImage" }),
+            [],
+            new Dictionary<string, object?> { ["itemId"] = itemId, ["imageType"] = type },
+            new object());
+        await new FederatedPosterBadgeFilter(badger).OnActionExecutionAsync(context, () =>
+        {
+            served = true;
+            return Task.FromResult(new ActionExecutedContext(context, [], context.Controller));
+        });
+        Assert.Equal(served, context.Result is not NotFoundResult);
+        return served;
+    }
+
+    [Fact]
     public async Task CreatesBadgedPlaceholderWhenItemHasNoPosterAndRemovesWhenDisabled()
     {
         var (badger, stub, store, paths) = CreateHarness();

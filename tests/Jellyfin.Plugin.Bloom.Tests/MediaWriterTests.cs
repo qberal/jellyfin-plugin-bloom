@@ -80,6 +80,74 @@ public sealed class MediaWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task JellyfinCanScanBeforeTheImagesCome()
+    {
+        var state = new PeerSyncState();
+        var writer = Writer(state);
+        var movie = Movie("aaaaaaaaaaaa", "Dune", 2021, "1");
+        var folder = Path.Combine(LibDir, "Dune (2021) [tmdbid-1]");
+        string poster = Path.Combine(folder, "poster.jpg"), backdrop = Path.Combine(folder, "fanart.png");
+
+        var result = await writer.WriteTextAsync("movies", [movie], Url, "Alice", null, CancellationToken.None);
+        await writer.AnnounceImagesAsync(CancellationToken.None);
+
+        // Jellyfin finds the movie with its images, and not with a friend's subtitles that are not there yet.
+        Assert.Equal((true, 1, 4), (result.Changed, result.Added, writer.PendingCount));
+        Assert.Empty(_downloads);
+        Assert.Equal(["Dune (2021) - Alice.nfo", "Dune (2021) - Alice.strm", "fanart.png", "poster.jpg"], Directory.GetFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(MediaWriter.IsPendingImage(poster) && MediaWriter.IsPendingImage(backdrop));
+        using (SkiaSharp.SKBitmap portrait = SkiaSharp.SKBitmap.Decode(poster), landscape = SkiaSharp.SKBitmap.Decode(backdrop))
+        {
+            Assert.Equal((2, 3, 16, 9), (portrait.Width, portrait.Height, landscape.Width, landscape.Height));
+        }
+
+        // Interrupted here: the next sync downloads the images, and ends as if it had not been.
+        await Writer(state).WriteAsync("movies", [movie], Url, "Alice", null, CancellationToken.None);
+        Assert.Equal(("Primary", "Backdrop"), (File.ReadAllText(poster), File.ReadAllText(backdrop)));
+        Assert.Equal(6, Directory.GetFiles(folder).Length);
+
+        var direct = new PeerSyncState();
+        Directory.Delete(LibDir, true);
+        await Writer(direct).WriteAsync("movies", [movie], Url, "Alice", null, CancellationToken.None);
+        Assert.Equal(direct.Files.OrderBy(f => f.Key), state.Files.OrderBy(f => f.Key));
+    }
+
+    [Fact]
+    public async Task AFileThatCannotBeReplacedIsLeftToTheNextSync()
+    {
+        // What Windows does when Jellyfin is reading the poster, here with a folder in its place.
+        var state = new PeerSyncState();
+        var folder = Path.Combine(LibDir, "Dune (2021) [tmdbid-1]");
+        var poster = Path.Combine(folder, "poster.jpg");
+        Directory.CreateDirectory(poster);
+        File.WriteAllText(Path.Combine(poster, "in use"), string.Empty);
+
+        await Writer(state).WriteAsync("movies", [Movie("aaaaaaaaaaaa", "Dune", 2021, "1")], Url, "Alice", null, CancellationToken.None);
+
+        Assert.Equal("Backdrop", File.ReadAllText(Path.Combine(folder, "fanart.png")));
+        Assert.DoesNotContain(state.Files.Keys, k => k.EndsWith("poster.jpg", StringComparison.Ordinal));
+
+        Directory.Delete(poster, true);
+        await Writer(state).WriteAsync("movies", [Movie("aaaaaaaaaaaa", "Dune", 2021, "1")], Url, "Alice", null, CancellationToken.None);
+        Assert.Equal("Primary", File.ReadAllText(poster));
+        Assert.Equal(6, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
+    public async Task AnImageTheFriendCannotGiveIsNoLongerAnnounced()
+    {
+        var state = new PeerSyncState();
+        var writer = new MediaWriter(LibDir, "lib/", state, (_, _, _) => Task.FromResult(false), NullLogger.Instance);
+        await writer.WriteTextAsync("movies", [Movie("aaaaaaaaaaaa", "Dune", 2021, "1")], Url, "Alice", null, CancellationToken.None);
+        await writer.AnnounceImagesAsync(CancellationToken.None);
+
+        await writer.DownloadAsync(CancellationToken.None);
+
+        Assert.Equal([".nfo", ".strm"], Directory.GetFiles(LibDir, "*", SearchOption.AllDirectories).Select(Path.GetExtension).Order(StringComparer.Ordinal));
+        Assert.Equal(2, state.Files.Count);
+    }
+
+    [Fact]
     public async Task WhatTheFriendCouldNotIdentifyGetsATitle()
     {
         var state = new PeerSyncState();
@@ -565,5 +633,16 @@ public sealed class MediaWriterTests : IDisposable
         var off = await Writer(new PeerSyncState()).WriteAsync("tvshows", items, Url, "Alice", owned, CancellationToken.None);
         Assert.Equal(1, off.Imported);
         Assert.Equal(4, off.Skipped);
+    }
+}
+
+internal static class MediaWriterExtensions
+{
+    /// <summary>A whole sync of the library: its files, then its images.</summary>
+    public static async Task<LibraryWriteResult> WriteAsync(this MediaWriter writer, string collectionType, IReadOnlyList<CatalogItem> items, Func<CatalogItem, string> streamUrl, string peerName, OwnedIndex? owned, CancellationToken cancellationToken)
+    {
+        await writer.WriteTextAsync(collectionType, items, streamUrl, peerName, owned, cancellationToken);
+        await writer.DownloadAsync(cancellationToken);
+        return writer.Result;
     }
 }

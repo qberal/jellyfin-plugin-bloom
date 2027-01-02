@@ -233,6 +233,12 @@ public sealed class SyncService : IDisposable
             {
                 error = ex.Message;
             }
+            catch (ObjectDisposedException ex)
+            {
+                // Jellyfin is stopping, and a scan keeps it running a little longer: it syncs again when it starts.
+                _logger.LogDebug(ex, "Bloom: sync with {Peer} stopped with Jellyfin", peer.Name);
+                return null;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Includes malformed catalogs from the friend: never let them break other friends' syncs.

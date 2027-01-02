@@ -23,6 +23,7 @@ public sealed class SyncServiceTests : IDisposable
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "bloom-sync-" + Guid.NewGuid().ToString("N"));
     private readonly ServerIdentity _friend = ServerIdentity.CreateEphemeral();
+    private readonly ServerIdentity _us = ServerIdentity.CreateEphemeral();
     private readonly List<CatalogItem> _movies = [];
     private readonly List<(int Movies, int Waiting, int Posters)> _scans = [];
     private readonly FederationStore _store;
@@ -37,15 +38,14 @@ public sealed class SyncServiceTests : IDisposable
         var paths = new FederationPaths(_dir);
         _store = new FederationStore(paths, null, NullLogger<FederationStore>.Instance);
         _store.Update(s => s.Peers.Add(new PeerRecord { Id = _friend.ServerId, Name = "Alice", Url = "http://alice", PublicKey = _friend.PublicKey }));
-        var us = ServerIdentity.CreateEphemeral();
         _sync = new SyncService(
             _store,
             paths,
-            new PeerClient(new Factory(this), us, NullLogger<PeerClient>.Instance),
+            new PeerClient(new Factory(this), _us, NullLogger<PeerClient>.Instance),
             new LibraryIntegration(library, NullLogger<LibraryIntegration>.Instance),
             new CatalogService(library, _store, null!, NullLogger<CatalogService>.Instance),
             library,
-            us,
+            _us,
             NullLogger<SyncService>.Instance)
         {
             MaxSilence = TimeSpan.Zero
@@ -56,6 +56,7 @@ public sealed class SyncServiceTests : IDisposable
     {
         _sync.Dispose();
         _friend.Dispose();
+        _us.Dispose();
         Directory.Delete(_dir, true);
     }
 
@@ -143,6 +144,28 @@ public sealed class SyncServiceTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _sync.SyncPeerAsync(_friend.ServerId, stop.Token));
 
         Assert.Equal(50, Assert.Single(_scans).Movies);
+    }
+
+    [Fact]
+    public async Task ASyncCutByAShutdownLeavesNoError()
+    {
+        AddMovies(50);
+        _image = n =>
+        {
+            if (n == 20)
+            {
+                _us.Dispose();
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Image) };
+        };
+
+        Assert.Null(await SyncAsync());
+
+        // Nothing for the admin to read on the friend's card, and the next start downloads the rest.
+        var friend = _store.FindPeer(_friend.ServerId)!;
+        Assert.Equal((null, null), (friend.LastError, friend.LastSync));
+        Assert.InRange(_store.LoadSyncState(_friend.ServerId).Files.Keys.Count(k => k.EndsWith("poster.jpg", StringComparison.Ordinal)), 1, 49);
     }
 
     private Task<string?> SyncAsync() => _sync.SyncPeerAsync(_friend.ServerId, CancellationToken.None);
